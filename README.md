@@ -90,6 +90,14 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.5.1
+
+This release has one fix, and no config changes.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Renames on a large branch | No key. `ah comments` and the `comment-budget` hook pass `-l0` to the rename search. Over `diff.renameLimit`, git found exact renames only, and each moved file with an edit got the caps of a new file. | [docs/hooks.md](docs/hooks.md) |
+
 ## Changes in 0.5.0
 
 This release adds one store kind. A config with one of the eight other kinds needs no change.
