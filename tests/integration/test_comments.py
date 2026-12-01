@@ -111,6 +111,20 @@ def test_keeps_the_caps_of_the_old_path_for_a_rename_committed_on_a_branch(
     )
 
 
+def test_finds_an_edited_rename_on_a_branch_over_the_rename_limit_of_git(main_repo: Path) -> None:
+    for name in ("a", "b", "c", "d"):
+        write(main_repo, f"src/{name}.mts", ts_file(20, 10, name=name))
+    commit(main_repo, "base")
+    git(main_repo, "switch", "-q", "-c", "feature")
+    git(main_repo, "config", "diff.renameLimit", "1")
+    for name in ("a", "b", "c", "d"):
+        git(main_repo, "mv", f"src/{name}.mts", f"src/moved-{name}.mts")
+        write(main_repo, f"src/moved-{name}.mts", ts_file(20, 10, name=name) + "export {};\n")
+    commit(main_repo, "move and edit")
+
+    assert comments.comment_findings(main_repo, BUDGET, "main") == []
+
+
 def test_measures_terraform_with_the_caps_of_its_override(main_repo: Path, ah: Ah) -> None:
     write(main_repo, ".agents/harness.toml", TF_CAPS)
     commit(main_repo, "base")

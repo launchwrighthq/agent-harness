@@ -247,9 +247,10 @@ shebang is code. In a config file, it scans `#` lines only (see Config files bel
 
 A file is new when the base branch (`harness.baseBranch`) does not hold it. A file that git finds
 renamed from a path the base branch holds is not new: it keeps the caps of its old path. The
-check is `git diff --find-renames=30% <base>` over the `include` patterns and the `overrides`
+check is `git diff --find-renames=30% -l0 <base>` over the `include` patterns and the `overrides`
 patterns, so it sees a rename that is staged or committed. The floor is 30% because a move
-rewrites the import lines.
+rewrites the import lines. `-l0` lifts `diff.renameLimit`, so a branch with many changed files
+keeps the renames of its edited files.
 
 | Key | Default | Applies to |
 |---|---|---|

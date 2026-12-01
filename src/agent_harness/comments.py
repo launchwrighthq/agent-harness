@@ -312,9 +312,11 @@ def renamed(root: Path, base: str, budget: Mapping[str, Any]) -> set[str]:
     A moved file carries its prose with it, so it keeps the caps of an old file. Git sees a
     rename that is staged or committed. The similarity floor is 30%, not the git default of 50%:
     a move rewrites the import lines, and in a short file that is half the text. The search
-    covers the `include` patterns and the `overrides` patterns.
+    covers the `include` patterns and the `overrides` patterns. `-l0` lifts `diff.renameLimit`:
+    over that limit git finds exact renames only, and each moved file with an edit reads as new.
     """
-    args = ["diff", "--relative", "--find-renames=30%", "--diff-filter=R", "--name-status", "-z"]
+    found = ["--find-renames=30%", "-l0", "--diff-filter=R"]
+    args = ["diff", "--relative", *found, "--name-status", "-z"]
     named = [*budget["include"], *budget["overrides"]]
     done = _git(root, [*args, base, "--", *(f":(glob){g}" for g in named)])
     if done.returncode != 0:
