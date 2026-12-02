@@ -49,6 +49,10 @@ READ_ONLY = {
     "blame",
     "version",
     "help",
+    "rev-list",
+    "name-rev",
+    "count-objects",
+    "ls-remote",
 }
 # Flags that make a git subcommand run a program or write a file, per subcommand. A long flag also
 # matches its abbreviation and its `=value` form. A short flag also matches inside a bundle such
@@ -167,6 +171,9 @@ PIECE = re.compile(r"[\s;&|()<>=`]+")
 ASSIGNMENT = re.compile(r"^([A-Za-z_]\w*)\+?=")
 # A word bash expands to other words: a glob, or a brace list or range.
 EXPANDS = re.compile(r"[*?\[]|\{[^{}]*(,|\.\.)[^{}]*\}")
+# The program name `git` in the text of a substitution. `github`, `.github`, `repo.git`,
+# `git@host` and the path part `git/refs` are other words. `git${IFS}stash` is the program.
+GIT_WORD = re.compile(r"(?<![\w.@:-])git(?![\w.@:/-])")
 # Programs that run the script text they are given. A word with a piece `git` counts as git when
 # one of them is in the command, and each later word is read as a command of its own.
 SCRIPT_TAKERS = {"bash", "sh", "dash", "zsh", "ksh", "fish", "eval", "watch"}
@@ -655,15 +662,15 @@ def unquote(text: str) -> str:
 def involves_git(tokens: list[Token], subs: list[str], depth: int = 0) -> bool:
     """True when the command may run git.
 
-    That is when a de-quoted word has the basename `git`, when a substitution holds `git`, or when
-    a command word is computed (`$cmd`, a glob, a brace list, `$cmd` after a runner). A word with a
-    piece `git` counts when a shell, `eval` or `watch` is in the command, and the words after one
-    are read as commands too.
+    That is when a de-quoted word has the basename `git`, when a substitution holds the word `git`
+    (`GIT_WORD`), or when a command word is computed (`$cmd`, a glob, a brace list, `$cmd` after a
+    runner). A word with a piece `git` counts when a shell, `eval` or `watch` is in the command,
+    and the words after one are read as commands too.
     """
     words = [token for token in tokens if token.op is None]
     if any(Path(word.text).name == "git" for word in words):
         return True
-    if any("git" in unquote(sub) for sub in subs):
+    if any(GIT_WORD.search(unquote(sub)) for sub in subs):
         return True
     if any(Path(word.text).name in SCRIPT_TAKERS for word in words) and (
         any(
@@ -1066,8 +1073,8 @@ def require_shared(directory: Path, root: Path) -> None:
 
 
 def read_only(args: list[str]) -> bool:
-    """True for a git command that changes no state: a READ_ONLY subcommand, a remote read or a
-    config read."""
+    """True for a git command that changes no state: a READ_ONLY subcommand, a remote read, a
+    config read or a tag listing."""
     if not args:
         return True
     sub, *rest = args
@@ -1075,6 +1082,8 @@ def read_only(args: list[str]) -> bool:
         return bool(REMOTE_READS.match(" ".join(rest)))
     if sub == "config":
         return config_read(rest)
+    if sub == "tag":
+        return not rest or "-l" in rest or "--list" in rest
     return sub in READ_ONLY
 
 

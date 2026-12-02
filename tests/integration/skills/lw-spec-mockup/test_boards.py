@@ -1,9 +1,12 @@
 """The lw-spec-mockup library draws the worked board and resolves the token files."""
 
+import base64
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+from agent_harness.spec.board import page_source
 
 PACKAGE = Path(__file__).resolve().parents[4]
 SKILL = PACKAGE / "skills" / "lw-spec-mockup"
@@ -111,6 +114,21 @@ def test_fills_with_a_gradient_and_clips_to_a_public_region() -> None:
         '<g clip-path="url(#clip2)"><rect x="0.0" y="0.0" width="100.0" height="100.0" rx="0" '
         'fill="url(#grad1)"/></g>'
     ) in svg
+
+
+def test_starts_a_gradient_at_another_corner_under_an_id_of_its_own() -> None:
+    done = python(
+        "b = Board(10, 10); s = [(0, '#000'), (1, '#fff')]; "
+        "print(b.gradient(s), b.gradient(s, x1=1, y1=1, x2=0, y2=0), "
+        "b.gradient(s, radial=True, x1=1, y1=1)); print(b.svg())"
+    )
+
+    assert done.returncode == 0, done.stderr
+    ids, svg = done.stdout.split("\n", 1)
+    assert ids == "url(#grad1) url(#grad2) url(#grad3)"
+    assert '<linearGradient id="grad1" x1="0" y1="0" x2="1" y2="0">' in svg
+    assert '<linearGradient id="grad2" x1="1" y1="1" x2="0" y2="0">' in svg
+    assert '<radialGradient id="grad3"><stop' in svg
 
 
 def test_draws_the_base_pieces_from_the_role_tokens() -> None:
@@ -345,3 +363,122 @@ def test_refuses_a_library_path_that_is_no_folder(tmp_path: Path) -> None:
     assert "FileNotFoundError: specs.mockupLibrary names docs/boardlib, which is no folder" in (
         done.stderr
     )
+
+
+PNG = (
+    b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (40).to_bytes(4, "big") + (30).to_bytes(4, "big")
+)
+PNG_BASE64 = base64.b64encode(PNG).decode()
+
+
+def art(root: Path, rel: str) -> str:
+    """Writes a PNG at `rel` of the project `root`. Gives `rel` as a Python literal."""
+    file = root / rel
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(PNG)
+    return json.dumps(rel)
+
+
+def test_embeds_a_picture_in_base64_without_the_link_option(tmp_path: Path) -> None:
+    skill = project(tmp_path, "")
+    shot = art(tmp_path, "docs/specs/assets/shot.png")
+
+    done = python(
+        f"b = Board(10, 10); b.image({shot}, 1, 2, 3, 4); "
+        f"b.crop({shot}, 1, 2, 3, 4, 5, 6, 7, 8); print(b.svg())",
+        skill,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert (
+        f'<image href="data:image/png;base64,{PNG_BASE64}" x="1" y="2" width="3" height="4" '
+        'preserveAspectRatio="xMidYMid slice"/>'
+        '<g><svg x="1" y="2" width="3" height="4" viewBox="5 6 7 8" '
+        f'preserveAspectRatio="xMidYMin slice"><image href="data:image/png;base64,{PNG_BASE64}" '
+        'width="40" height="30"/></svg></g></svg>'
+    ) in done.stdout
+
+
+def test_links_a_picture_by_its_path_from_the_folder_of_the_board(tmp_path: Path) -> None:
+    skill = project(tmp_path, "")
+    shot = art(tmp_path, "docs/specs/assets/art/my shot.png")
+
+    done = python(
+        f"b = Board(10, 10); b.image({shot}, 1, 2, 3, 4, link=True); "
+        f"b.crop({shot}, 1, 2, 3, 4, 5, 6, 7, 8, link=True); "
+        f"b.screenshot({shot}, 0, 0, link=True); "
+        "print(b.save('docs/specs/assets/flow/board.svg').read_text())",
+        skill,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "base64" not in done.stdout
+    assert '<image href="../art/my%20shot.png" x="1" y="2" width="3" height="4" ' in done.stdout
+    assert '<image href="../art/my%20shot.png" width="40" height="30"/>' in done.stdout
+    assert done.stdout.count('href="../art/my%20shot.png"') == 3
+
+
+def test_writes_the_path_of_a_linked_picture_from_the_folder_that_svg_gets(tmp_path: Path) -> None:
+    skill = project(tmp_path, "")
+    shot = art(tmp_path, "docs/specs/assets/shot.png")
+
+    done = python(
+        f"b = Board(10, 10); b.image({shot}, 0, 0, 4, 4, link=True); "
+        "print(b.svg(folder='docs/specs/assets'))",
+        skill,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert '<image href="shot.png" ' in done.stdout
+
+
+def test_refuses_the_svg_of_a_board_with_a_linked_picture_and_no_folder(tmp_path: Path) -> None:
+    skill = project(tmp_path, "")
+    shot = art(tmp_path, "docs/specs/assets/shot.png")
+
+    done = python(f"b = Board(10, 10); b.image({shot}, 0, 0, 4, 4, link=True); b.svg()", skill)
+
+    assert done.returncode == 1
+    assert "ValueError: this board links a picture, so svg() needs folder=" in done.stderr
+
+
+def test_refuses_a_linked_picture_outside_the_repository(tmp_path: Path) -> None:
+    skill = project(tmp_path / "repo", "")
+    (tmp_path / "shot.png").write_bytes(PNG)
+    shot = json.dumps(str(tmp_path / "shot.png"))
+
+    done = python(f"Board(10, 10).image({shot}, 0, 0, 4, 4, link=True)", skill)
+
+    assert done.returncode == 1
+    assert f"ValueError: {(tmp_path / 'shot.png').resolve()} is outside the repository" in (
+        done.stderr
+    )
+
+
+def test_refuses_a_linked_picture_that_does_not_exist(tmp_path: Path) -> None:
+    skill = project(tmp_path, "")
+
+    done = python("Board(10, 10).image('docs/shot.png', 0, 0, 4, 4, link=True)", skill)
+
+    assert done.returncode == 1
+    assert "FileNotFoundError: [Errno 2] No such file or directory" in done.stderr
+    assert "docs/shot.png" in done.stderr
+
+
+def test_shows_a_linked_picture_of_a_board_on_the_spec_page_as_a_data_uri(tmp_path: Path) -> None:
+    skill = project(tmp_path, "")
+    shot = art(tmp_path, "docs/specs/assets/2026-01-01-flow/today phone.png")
+
+    done = python(
+        f"b = Board(10, 10); b.image({shot}, 0, 0, 4, 4, link=True); "
+        f"b.crop({shot}, 0, 0, 4, 4, 0, 0, 4, 4, link=True); "
+        "b.save('docs/specs/assets/2026-01-01-flow/phone.svg')",
+        skill,
+    )
+    uri = page_source(tmp_path, "docs/specs", "assets/2026-01-01-flow/phone.svg")
+
+    assert done.returncode == 0, done.stderr
+    assert uri is not None
+    board = base64.b64decode(uri.partition(",")[2]).decode("utf-8")
+    assert board.count(f'<image href="data:image/png;base64,{PNG_BASE64}"') == 2
+    assert "today" not in board

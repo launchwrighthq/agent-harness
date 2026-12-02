@@ -1017,6 +1017,43 @@ def test_reads_a_program_body_that_expands_no_glob_with_the_name_scan_only(
     assert list(zip(commands, got, strict=True)) == [(c, expected) for c in commands]
 
 
+# A star operator of an inline Python program is arithmetic or unpacking. A star in a string of
+# the program, in a body that is not Python and outside the program stays a glob.
+PYTHON_STARS_ALLOWED = [
+    "python3 -c 'print(2 ** 10)'",
+    'python3 -c "print(2 ** 10)"',
+    "python3 - <<'EOF'\nimport re\nprint(re.match('a', 'a'), 2 ** 3)\nEOF",
+    "python3 - <<'EOF'\nimport subprocess\ndef f(*args, **kw):\n"
+    "    return subprocess.run(['ls'], **kw)\nEOF",
+    "N=$(python3 -c 'import re; print(re.match(\"a\", \"a\"), dict(**{}))')",
+    "cd /srv && python3 -I -c 'import re; x = 3; x **= 2; print(re.match(\"a\", \"a\"), x * 2)'",
+]
+PYTHON_STARS_REFUSED = [
+    "python3 -c 'import os; os.system(\"cat \" + \"*\" + \".pem\")'",
+    "python3 -c 'import glob; print(glob.glob(\"*.pem\"), 2 ** 3)'",
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('cat *.pem', shell=True, **{})\nEOF",
+    "python3 - <<'EOF'\nimport subprocess\ncat * | head\nEOF",
+    "bash -c \"python3 -c 'x = 2 ** 3'; cat *.pem\"",
+    "python3 -c 'x = 2 ** 3'; cat *.pem",
+    "python3 -c 'x = 2 ** 3' *.pem",
+    "python3 - <<EOF\nprint(2 ** 3)\nEOF",
+    "echo ' ; python3 -c ' ; cat * ; echo ''",
+    "python3 -c 'print(open(\".env\").read(), 2 ** 3)'",
+]
+
+
+@pytest.mark.parametrize(
+    ("commands", "expected"),
+    [(PYTHON_STARS_ALLOWED, "silent"), (PYTHON_STARS_REFUSED, "deny")],
+)
+def test_reads_a_star_operator_of_an_inline_python_program_as_no_glob(
+    commands: list[str], expected: str, project: Path
+) -> None:
+    got = hook_project.verdicts(project, HOOK, commands)
+
+    assert list(zip(commands, got, strict=True)) == [(c, expected) for c in commands]
+
+
 # `cat > file <<'EOF'` writes the body as data, the same as `cat <<'EOF' > file`.
 DATA_BODIES_ALLOWED = [
     "cat >> /srv/example/notes/progress.md <<'EOF'\nStep 2: refs/x/wip.* stays\nEOF",

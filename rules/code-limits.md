@@ -37,14 +37,17 @@ are below.
   The spec row holds the detail. `ah lint --changed` reports every other spec reference on the
   lines you add.
 - **No history in a source file.** "This used to be X" and a landing date belong in the commit
-  message or the docs.
+  message or the docs. `ah lint --changed` reports a history phrase on the lines you add.
 
 A file is new when the base branch (`ah config get harness.baseBranch`) does not hold it. A file
 that git finds renamed from one the base branch holds keeps the caps of its old path. A path
 pattern in `harness.comments.overrides` gives its files their own caps, for example one line per
-block and `maxLineLength` 100 for `**/*.tf`. `harness.comments.exclude` is the exemption
-register: it only shrinks. `ah comments` checks the budget, and the `comment-budget` hook refuses
-a write over a block cap when the project turns it on.
+block and `maxLineLength` 100 for `**/*.tf`. A YAML or TOML file, a Dockerfile, a Caddyfile, an
+ignore file such as `.gitignore` and an env template are opt-in: the budget reads one only when
+a pattern of `harness.comments.include` or `harness.comments.overrides` names it.
+`harness.comments.exclude` is the exemption register: it only shrinks. `ah comments` checks the
+budget, and the `comment-budget` hook refuses a write over a block cap when the project turns it
+on.
 
 ## Errors
 

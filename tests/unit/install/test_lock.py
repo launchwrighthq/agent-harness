@@ -9,6 +9,7 @@ from agent_harness.install.lock import (
     apply_files,
     file_differences,
     read_lock,
+    retired_expired,
     sha256,
 )
 
@@ -88,3 +89,40 @@ def test_writes_the_scoped_table_only_when_it_holds_a_rule(tmp_path: Path) -> No
     assert '"scoped"' not in plain.to_text()
     assert read is not None
     assert read.scoped == {".claude/rules/lw/a.md": "abc"}
+
+
+def test_writes_the_retired_table_only_when_it_holds_a_hook(tmp_path: Path) -> None:
+    plain = Lock(version="1", mode="project")
+    retired = Lock(version="1", mode="project", retired={"eng/hooks/old.py": "1.4.2"})
+    (tmp_path / "lock.json").write_text(retired.to_text())
+
+    read = read_lock(tmp_path / "lock.json")
+
+    assert '"retired"' not in plain.to_text()
+    assert read is not None
+    assert read.retired == {"eng/hooks/old.py": "1.4.2"}
+
+
+@pytest.mark.parametrize(
+    ("retired_at", "current", "expired"),
+    [
+        ("1.4.2", "1.4.2", False),
+        ("1.4.2", "1.4.9", False),
+        ("1.4.2", "1.5.0", False),
+        ("1.4.2", "1.5.31", False),
+        ("1.4.2", "1.6.0", True),
+        ("1.4.2", "1.10.0", True),
+        ("1.4.2", "2.0.0", True),
+        ("1.4.2", "1.3.0", False),
+        ("0.9", "0.10", False),
+        ("0.9", "0.11", True),
+        ("1.4.2", "next", True),
+        ("soon", "1.4.2", True),
+        ("1", "1.4.2", True),
+        ("", "", True),
+    ],
+)
+def test_expires_a_retired_hook_after_the_next_release_line(
+    retired_at: str, current: str, expired: bool
+) -> None:
+    assert retired_expired(retired_at, current) is expired

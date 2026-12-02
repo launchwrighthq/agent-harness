@@ -22,6 +22,7 @@ from agent_harness.install.lock import (
     read_all,
     read_lock,
     remove,
+    retired_expired,
     sha256,
     write_text,
 )
@@ -438,7 +439,7 @@ def _take_over(root: Path, copies: Sequence[tuple[str, str]], replace: bool, out
 def stale_hooks(
     root: Path, called: set[str], previous: Lock | None, contents: Mapping[str, Content]
 ) -> list[str]:
-    """The hook scripts that this install removes, sorted. Read before the install writes.
+    """The hook scripts that this install no longer holds, sorted. Read before the install writes.
 
     Each one is a file of the previous lock that a hook file of the project calls (`called`) and
     that the new install does not hold.
@@ -449,11 +450,70 @@ def stale_hooks(
     )
 
 
-def removed_hooks_line(removed: Sequence[str]) -> str:
+RETIRED_NOTE = (
+    "A retired hook. ah install keeps this file so that an older settings file does not fail."
+    " A later install removes it."
+)
+# The no-op of a retired hook by suffix: a file that the interpreter of the old hook command
+# runs with exit 0 and no output.
+RETIRED_BODIES = {
+    **dict.fromkeys((".py", ".sh", ".bash"), f"# {RETIRED_NOTE}\n"),
+    **dict.fromkeys((".js", ".mjs", ".cjs"), f"// {RETIRED_NOTE}\n"),
+}
+
+
+def retired_hooks(
+    root: Path, called: set[str], previous: Lock | None, contents: Mapping[str, Content]
+) -> tuple[dict[str, str], list[str]]:
+    """The retired hooks of this install as {path: version that retired it}, and the paths that
+    this install retires, sorted. Read before the install writes.
+
+    A retired hook of the previous lock stays until it expires or the install holds a file at
+    its path again. A stale hook becomes a retired hook when its suffix has a no-op.
+    """
+    if previous is None:
+        return {}, []
+    kept = {
+        rel: at
+        for rel, at in previous.retired.items()
+        if rel in previous.files
+        and rel not in contents
+        and Path(rel).suffix in RETIRED_BODIES
+        and not retired_expired(at, __version__)
+    }
+    retiring = [
+        rel
+        for rel in stale_hooks(root, called, previous, contents)
+        if rel not in kept and Path(rel).suffix in RETIRED_BODIES
+    ]
+    return {**kept, **dict.fromkeys(retiring, __version__)}, retiring
+
+
+def retired_contents(retired: Mapping[str, str], previous: Lock | None) -> dict[str, Content]:
+    """The no-op of each retired hook, executable when the lock of the old file says so."""
+    executable = set(previous.executable) if previous else set()
+    return {
+        rel: Content(RETIRED_BODIES[Path(rel).suffix].encode(), rel in executable)
+        for rel in retired
+    }
+
+
+def _retire(root: Path, contents: Mapping[str, Content], retiring: Sequence[str], out: Out) -> int:
+    """Write the no-op over each hook script of `retiring`. Returns the changes."""
+    for rel in retiring:
+        path = root / rel
+        if path.is_symlink():
+            path.unlink()
+        path.write_bytes(contents[rel].data)
+        out(f"retired {rel}")
+    return len(retiring)
+
+
+def retired_hooks_line(retired: Sequence[str]) -> str:
     return (
-        f"warning: this install removed {len(removed)} hook files: {', '.join(removed)}."
-        " An agent session that runs now still calls them, and each call fails."
-        " Restart every running agent session."
+        f"warning: this install retired {len(retired)} hook files: {', '.join(retired)}."
+        " A no-op stays at each path until the release line after the next, so an older"
+        " settings file still passes. Restart each running agent session to load the new hooks."
     )
 
 
@@ -493,8 +553,11 @@ def install_project(
     codex_text = registry.codex_file(codex_before, plan, root)
     settings_text = registry.settings_file(settings_before, plan)
     called = registry.hook_scripts(settings_before) | registry.hook_scripts(codex_before)
-    leaving = stale_hooks(root, called, previous, contents)
+    retired, retiring = retired_hooks(root, called, previous, contents)
+    # A retired hook is a locked file like every other one from here on.
+    contents.update(retired_contents(retired, previous))
     changes = _take_over(root, project_copies(root, contents, previous, plan), replace, out)
+    changes += _retire(root, contents, retiring, out)
     changes += apply_files(root, contents, previous, out)
 
     regs = registries(root, cfg, plan, previous)
@@ -532,14 +595,15 @@ def install_project(
         links=list(regs.links),
         adapters=adapter_hashes(root, plan),
         scoped=scoped_hashes(cfg, plan),
+        retired=retired,
     )
     if write_text(root, LOCK_FILE, lock.to_text(), lambda _line: None):
         changes += 1
     # Information only: the project removes an old copy itself (docs/install.md).
     for line in [*likely_duplicates(root, plan), *machine_paths(cfg)]:
         out(line)
-    if leaving:
-        out(removed_hooks_line(leaving))
+    if retiring:
+        out(retired_hooks_line(retiring))
     out(always_loaded_line(root, cap))
     out(
         f"ah install: {len(plan.hooks)} hooks, {len(plan.rules)} rules, {len(plan.skills)} skills,"
@@ -740,11 +804,12 @@ def require_lock(root: Path) -> Lock:
     return lock
 
 
-def check_project(root: Path, cfg: Config) -> list[tuple[str, str]]:
+def check_project(root: Path, cfg: Config, *, git_config: bool = True) -> list[tuple[str, str]]:
     """Each installed file and registry that differs, as (path, kind), sorted by path.
 
     A kind is `missing`, `edited`, `extra`, `mode` (no longer executable) or `differs` (a
-    registry that differs from the installed manifests).
+    registry that differs from the installed manifests). Without `git_config`, the two settings
+    of the repository config are not checked: a fresh clone holds neither.
     """
     lock = require_lock(root)
     owned = [ENGINE_DIR, RULE_DIR, *(f"{SKILL_DIR}/{s}" for s in lock.skills)]
@@ -787,6 +852,8 @@ def check_project(root: Path, cfg: Config) -> list[tuple[str, str]]:
     for rel in lock.links:
         if rel not in regs.links and link_state(root / rel) is not None:
             diffs.append((rel, "extra"))
+    if not git_config:
+        return sorted(diffs)
     # The install leaves core.hooksPath unset outside a git repository, so the check does too.
     is_repo = _git(root, "rev-parse", "--git-dir").returncode == 0
     if plan.githooks and is_repo and hooks_path(root) is None:

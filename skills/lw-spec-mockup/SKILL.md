@@ -109,18 +109,42 @@ b.save("docs/specs/assets/<date>-<topic>/desktop-empty.svg")
 | `tokens(files, theme, base=, dark=, sets=, overlay=)` | The resolved `--*` values of the token files. `t["accent"]`. A missing token raises. `theme` is `light`, `dark` or a set that `sets` names with its selectors: `sets={"contrast": (".contrast",)}`. `overlay` is a proposed restyle |
 | `phone(x, y, bg, ink, surface, url)`, `desktop(x, y, bg, url)` | A phone (`web` or `app`), a browser window |
 | `sidebar_app(x, y, ...)` | An app with a left sidebar, such as a console. Copy `nav` from the app's route table |
-| `screenshot(path, x, y)`, `crop(path, ...)` | A real capture of the shipped screen, or a region of it, for the `Today` column |
+| `screenshot(path, x, y)`, `crop(path, ...)` | A real capture of the shipped screen, or a region of it, for the `Today` column. `link=True` links the capture (see below) |
 | `icon(name, x, y, size, color)` | A glyph of the board's `icons` source: lucide, `.svg` files or JSON paths. `ICON_LOADERS` takes a project loader |
 | `node_module(rel)` | A path under `node_modules`, from the main checkout when the worktree has none |
 | `console_phone(x, y, bg, ink, bar, page, url)` | A console in a phone browser, with its top bar |
 | `button`, `field`, `toggle`, `toast`, `spinner`, `scrim`, `dialog` | The base pieces. Each takes the tokens `t` and draws from the roles of `ROLES`. `Board(roles={...})` maps a role to the project's token name |
 | `tabbar(x, y, w, tabs, active, t)`, `link(x, y, label, t)` | A row of tabs with one active, which gives the y under it, and an underlined text link in the accent |
-| `gradient(stops, x2, y2, radial)` | A gradient fill. Gives `url(#id)` for a `fill` |
+| `gradient(stops, x2, y2, radial, x1=, y1=)` | A gradient fill from the start `x1`, `y1` (the top left corner, `0, 0`) to the end `x2`, `y2`. `x1=1, y1=1, x2=0, y2=0` starts at the bottom right corner. A radial fill ignores the four. Gives `url(#id)` for a `fill` |
 | `clip(x, y, w, h, r)`, `clip_end()` | Paint only inside a box, such as a list under a header |
 | `text(..., max_w=)`, `wrap`, `ellipsis` | Text that ends in `...` past its width, and lines wrapped to a width |
-| `image(path, ...)`, `embed_font(family, path)` | Real art and a brand face from the repository. The font file (`.woff2`, `.woff`, `.ttf` or `.otf`) goes into the SVG as an `@font-face`, so text renders the same on each machine. Pass the family it gives as `font=` |
+| `image(path, ..., link=)`, `embed_font(family, path)` | Real art and a brand face from the repository. The art goes into the SVG in base64, or as a link with `link=True` (see below). The font file (`.woff2`, `.woff`, `.ttf` or `.otf`) goes into the SVG as an `@font-face`, so text renders the same on each machine. Pass the family it gives as `font=` |
 | `pin`, `legend`, `caption`, `column_head`, `row_label`, `title` | The notes. A legend note longer than two lines raises |
 | `render(svg, png, w, h)` | The headless Chrome screenshot for the check below |
+
+### A picture in base64 or as a link
+
+`image`, `screenshot` and `crop` write the picture into the SVG in base64. The SVG then
+needs no other file, and it grows by about 1.3 times the size of each picture. Git stores
+that SVG again on each change. For a board with many pictures or large ones, pass
+`link=True`:
+
+```python
+b.image("docs/specs/assets/<date>-<topic>/poster.png", x, y, 240, 320, link=True)
+b.save("docs/specs/assets/<date>-<topic>/phone-home.svg")  # href="poster.png"
+```
+
+- The SVG holds the path from its own folder to the picture, with `/` and percent escapes.
+  `save` writes the path, so the board can move to another folder in the script.
+  `svg()` of such a board needs `folder=`.
+- Keep a linked picture under `assets/` of the spec folder and commit it. The spec page
+  inlines only a file under `assets/`, and `ah spec render` warns about each other link.
+- A picture that does not exist raises `FileNotFoundError`. A picture outside the
+  repository raises `ValueError`, and so does a path that `node_module` finds in the main
+  checkout. Embed such a picture.
+- `render` shows a linked picture, because Chrome opens the SVG file and loads the path
+  beside it. An SVG that a page shows through `<img>` loads no linked file: only the spec
+  page, which inlines it, shows the picture there.
 
 ### Fidelity
 

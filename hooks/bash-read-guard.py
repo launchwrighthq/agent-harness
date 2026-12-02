@@ -13,9 +13,12 @@ is not public asks (docs/hooks.md, "The env engine exemption").
 
 from __future__ import annotations
 
+import ast
+import io
 import os
 import re
 import sys
+import tokenize
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -839,6 +842,15 @@ def program_body_end(lines: list[str]) -> int | None:
     function or through a shell that it starts. The literal name scan still reads the body, and
     the lines after the delimiter are commands like any other.
     """
+    found = program_body(lines)
+    if found is None or PROGRAM_GLOB_RUNNERS[found[0]].search("\n".join(lines[1 : found[1]])):
+        return None
+    return found[1]
+
+
+def program_body(lines: list[str]) -> tuple[str, int] | None:
+    """The program and the line of the closing delimiter when the first line ends in
+    `<program> - [args] <<'D'`, for a program of `PROGRAM_GLOB_RUNNERS`. Else None."""
     opening = re.search(r"<<\s*(['\"])([A-Za-z_][A-Za-z0-9_]*)\1\s*$", lines[0])
     if opening is None or lines[0].count("<") != 2:
         return None
@@ -850,9 +862,66 @@ def program_body_end(lines: list[str]) -> int | None:
         return None
     delimiter = opening.group(2)
     end = next((k for k in range(1, len(lines)) if lines[k] == delimiter), None)
-    if end is None or PROGRAM_GLOB_RUNNERS[stage[0].text].search("\n".join(lines[1:end])):
-        return None
-    return end
+    return None if end is None else (stage[0].text, end)
+
+
+# The star operators of Python. In a program that parses, none of them is a glob.
+PYTHON_STARS = {"*", "**", "*=", "**="}
+PYTHON = {"python", "python3"}
+# The raw word that holds an inline program whole: one quoted part that bash does not change.
+PLAIN_QUOTED = re.compile(r"'[^']*'|\"[^\"\\$`]*\"", re.DOTALL)
+
+
+def star_spans(body: str) -> list[tuple[int, int]]:
+    """Where each star operator of the Python program `body` stands, as offsets into `body`.
+
+    A star inside a string or a comment is no operator, so a pattern that the program hands to a
+    glob function or to a shell keeps its star. A body that is not Python gives no span.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.parse(body)
+        tokens = list(tokenize.generate_tokens(io.StringIO(body).readline))
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        return []
+    starts = [0]
+    for line in body.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    return [
+        (starts[t.start[0] - 1] + t.start[1], starts[t.end[0] - 1] + t.end[1])
+        for t in tokens
+        if t.type == tokenize.OP and t.string in PYTHON_STARS
+    ]
+
+
+def python_stars(command: str) -> list[tuple[int, int]]:
+    """Where each star operator of an inline Python program stands in `command`.
+
+    The program is the quoted heredoc body of `python3 - <<'D'` on the first line, or the one
+    quoted word after `python3 -c`. Bash expands nothing in either, and Python reads `2 ** 8`
+    and `f(**options)` as arithmetic and unpacking, so the glob scan must not read them.
+    """
+    out: list[tuple[int, int]] = []
+    lines = command.split("\n")
+    found = program_body(lines)
+    if found is not None and found[0] in PYTHON:
+        offset = len(lines[0]) + 1
+        body = "\n".join(lines[1 : found[1]])
+        out += [(offset + a, offset + b) for a, b in star_spans(body)]
+    for words, _redirects, _joiner in simple_commands(word_spans(command)):
+        while words and ASSIGNMENT.match(words[0].text):
+            words = words[1:]
+        if not words or command[words[0].start : words[0].end] not in PYTHON:
+            continue
+        for option, program in pairwise(words[1:]):
+            raw = command[program.start : program.end]
+            if option.text == "-c" and PLAIN_QUOTED.fullmatch(raw):
+                offset = program.start + 1
+                out += [(offset + a, offset + b) for a, b in star_spans(raw[1:-1])]
+            if not option.text.startswith("-") or option.text == "-c":
+                break
+    return out
 
 
 class Word(NamedTuple):
@@ -2107,6 +2176,7 @@ def check(payload: dict[str, Any]) -> None:
     cwd = str(payload.get("cwd")) if isinstance(payload.get("cwd"), str) else os.getcwd()
     # The checks skip the words of each engine step that the env check exempts.
     target = env_guard.blank(command, check.exempt)
+    target = blanked(target, python_stars(target))
     secret = secret_read(target, cwd, names)
     listing = None if secret is not None else listing_read(target, cwd)
     asked = check.first("ask")

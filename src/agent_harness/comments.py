@@ -21,11 +21,12 @@ C_STYLE = re.compile(r"\.(c|m)?(j|t)sx?$")
 HASH_STYLE = re.compile(r"\.(py|sh|bash)$")
 # Terraform: `#` and `//` lines and `/* */` blocks.
 TF_STYLE = re.compile(r"\.tf$")
-# Config files with `#` lines only: a workflow or another YAML file, a Dockerfile and an env
-# template. A live env file never matches. The budget reads one only when a pattern of
-# `include` or `overrides` names it.
+# Config files with `#` lines only: a workflow or another YAML file, a TOML file, a Dockerfile,
+# a Caddyfile, an ignore file such as `.gitignore`, and an env template. A live env file never
+# matches. The budget reads one only when a pattern of `include` or `overrides` names it.
 CONFIG_STYLE = re.compile(
-    r"(?:\.ya?ml|\.dockerfile|(?:^|/)Dockerfile(?:\.[^/]+)?|(?:^|/)\.env(?:\.[^/]+)?\.example)$"
+    r"(?:\.ya?ml|\.toml|\.dockerfile|\.caddyfile|(?:^|/)(?:Dockerfile|Caddyfile)(?:\.[^/]+)?"
+    r"|(?:^|/)\.[A-Za-z]*ignore|(?:^|/)\.env(?:\.[^/]+)?\.example)$"
 )
 
 # A file that the base branch does not hold is new: its blocks stop at `maxBlock` and its

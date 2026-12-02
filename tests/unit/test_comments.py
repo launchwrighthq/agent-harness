@@ -146,3 +146,45 @@ def test_caps_the_opening_block_apart_from_the_other_blocks_with_a_head_cap() ->
         ".env.example has a 2-line comment block, cap 1"
     ]
     assert comments.findings(".env.example", measured, False, {**BUDGET, "minLines": 0}) == []
+
+
+def test_counts_hash_lines_in_a_toml_file_a_caddyfile_and_an_ignore_file() -> None:
+    source = "# one\n# two\n\nname = 1\n# three\nother = 2\n"
+    expected = comments.Measure(3, 2, 0.6, longest=2, widest=7, widest_at=5, head=2, inner=1)
+    paths = ["pyproject.toml", "deploy/Caddyfile", "deploy/Caddyfile.staging"]
+    paths += ["sites/api.caddyfile", ".gitignore", "apps/web/.dockerignore"]
+
+    for path in paths:
+        assert comments.measure_text(source, path) == expected
+
+
+def test_counts_an_escaped_hash_pattern_and_a_hash_inside_a_toml_string_as_code() -> None:
+    ignore = comments.measure_text("# note\n\\#name\nbuild/\n", ".gitignore")
+    toml = comments.measure_text('color = "#fff"  # white\n', "theme.toml")
+
+    assert (ignore.comment, ignore.code) == (1, 2)
+    assert (toml.comment, toml.code) == (0, 1)
+
+
+def test_reads_a_toml_file_a_caddyfile_and_an_ignore_file_only_when_a_pattern_names_it() -> None:
+    files = ["pyproject.toml", ".agents/harness.toml", "Caddyfile", "deploy/Caddyfile.staging"]
+    files += ["sites/api.caddyfile", ".gitignore", "apps/web/.dockerignore", ".prettierignore"]
+    other = ["package.json", "tsconfig.jsonc", "gitignore", "notes.ignore", "MyCaddyfile"]
+    capped = {**BUDGET, "overrides": {"**/*.toml": {"maxBlock": 1}, "**/.*ignore": {}}}
+    included = {**BUDGET, "include": ["**/*"]}
+
+    assert [p for p in files + other if comments.in_scope(p, BUDGET)] == []
+    assert [p for p in files + other if comments.in_scope(p, capped)] == [*files[:2], *files[5:]]
+    assert [p for p in files + other if comments.in_scope(p, included)] == files
+
+
+def test_refuses_two_comment_lines_in_a_row_in_a_toml_file_with_a_block_cap_of_one() -> None:
+    caps = {"maxBlock": 1, "longBlock": 1, "minLines": 0}
+    budget = comments.caps_for("pyproject.toml", {**BUDGET, "overrides": {"**/*.toml": caps}})
+    stacked = comments.measure_text("# a\n# b\nname = 1\n", "pyproject.toml")
+    spaced = comments.measure_text("# a\nname = 1\n# b\nother = 2\n", "pyproject.toml")
+
+    assert comments.findings("pyproject.toml", stacked, True, budget) == [
+        "pyproject.toml has a 2-line comment block, cap 1"
+    ]
+    assert comments.findings("pyproject.toml", spaced, True, budget) == []

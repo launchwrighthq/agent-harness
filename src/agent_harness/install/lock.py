@@ -1,8 +1,8 @@
 """The lockfile of an install, and the writer that copies the planned files and removes stale ones.
 
 The lockfile records the package version, the installed manifests, a sha256 per installed file,
-the executable files, the installed skills and the skill links. A later install removes each
-file and link that the previous lock lists and the new one does not.
+the executable files, the installed skills, the skill links and the retired hooks. A later
+install removes each file and link that the previous lock lists and the new one does not.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,9 @@ class Lock:
     # A sha256 per rule whose paths or generated line come from the config, so the check finds a
     # config change that no install followed.
     scoped: dict[str, str] = field(default_factory=dict)
+    # Each retired hook: a no-op at the path of a hook script that the install no longer holds,
+    # with the package version that retired it.
+    retired: dict[str, str] = field(default_factory=dict)
 
     def to_text(self) -> str:
         data = {
@@ -49,9 +53,11 @@ class Lock:
             "links": sorted(self.links),
             "adapters": dict(sorted(self.adapters.items())),
         }
-        # Left out when empty, so a config that sets no such key keeps its lockfile bytes.
+        # Each one is left out when empty, so an install without it keeps its lockfile bytes.
         if self.scoped:
             data["scoped"] = dict(sorted(self.scoped.items()))
+        if self.retired:
+            data["retired"] = dict(sorted(self.retired.items()))
         return f"{json.dumps(data, indent=2)}\n"
 
 
@@ -81,7 +87,26 @@ def read_lock(path: Path) -> Lock | None:
         links=[str(p) for p in data.get("links", [])],
         adapters={str(k): str(v) for k, v in data.get("adapters", {}).items()},
         scoped={str(k): str(v) for k, v in data.get("scoped", {}).items()},
+        retired={str(k): str(v) for k, v in data.get("retired", {}).items()},
     )
+
+
+def release_line(version: str) -> tuple[int, int] | None:
+    """The (major, minor) of `version`, or None when it does not start with two integer parts."""
+    found = re.match(r"(\d+)\.(\d+)", version, re.ASCII)
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def retired_expired(retired_at: str, current: str) -> bool:
+    """True when the package version `current` removes a hook that `retired_at` retired.
+
+    A retired hook stays through the release line that retired it and through the next one. A
+    version without a release line expires it at once.
+    """
+    then, now = release_line(retired_at), release_line(current)
+    if then is None or now is None:
+        return True
+    return now > (then[0], then[1] + 1)
 
 
 def merge(*groups: Iterable[PlannedFile]) -> list[PlannedFile]:

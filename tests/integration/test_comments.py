@@ -213,3 +213,27 @@ def test_reads_the_caps_from_the_config(main_repo: Path, ah: Ah) -> None:
     write(main_repo, "a.mts", ts_file(26, 1))
 
     assert ah("comments").returncode == 0
+
+
+TOML_CAPS = """\
+[harness.comments.overrides."**/*.toml"]
+maxBlock = 1
+minLines = 0
+"""
+
+
+def test_refuses_two_comment_lines_in_a_row_under_a_toml_override_of_one_line(
+    main_repo: Path, ah: Ah
+) -> None:
+    write(main_repo, ".agents/harness.toml", TOML_CAPS)
+    commit(main_repo, "base")
+    write(main_repo, "stacked.toml", "# The name.\n# It is public.\nname = 1\n")
+    write(main_repo, "spaced.toml", "# The name.\nname = 1\n# The port.\nport = 2\n")
+    write(main_repo, ".gitignore", "# a\n# b\ndist/\n")
+
+    done = ah("comments")
+
+    assert (done.returncode, done.stdout.splitlines()[:-1]) == (
+        1,
+        ["stacked.toml has a 2-line comment block, cap 1"],
+    )

@@ -2,7 +2,7 @@
 
 `ah install [--project] [--manifest <path> ...] [--from <package root>] [--replace]`
 `ah install --global [--from <package root>]`
-`ah check [--global]`
+`ah check [--global] [--no-git-config]`
 `ah rules`: each installed rule and each project rule of `.claude/rules/`, with subtotals and the
 always-loaded size
 """
@@ -119,6 +119,12 @@ def check(argv: list[str]) -> int:
         description="Exit 1 and name each installed file or registry that differs.",
     )
     parser.add_argument("--global", dest="global_", action="store_true")
+    parser.add_argument(
+        "--no-git-config",
+        dest="git_config",
+        action="store_false",
+        help="skip core.hooksPath and harness.globalHooks, which a fresh clone in CI lacks",
+    )
     args = parser.parse_args(argv)
     over = None
     if args.global_:
@@ -127,7 +133,8 @@ def check(argv: list[str]) -> int:
         root = config.find_root()
         cfg = config.load(root)
         cap = rule_cap(cfg)
-        diffs, again, prefix = check_project(root, cfg), "ah install --project", ""
+        diffs = check_project(root, cfg, git_config=args.git_config)
+        again, prefix = "ah install --project", ""
         # Information only: a project hook, a likely duplicate or a machine path changes no
         # exit code.
         for line in [*project_hooks(root), *duplicate_lines(root, cfg), *machine_paths(cfg)]:

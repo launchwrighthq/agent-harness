@@ -185,6 +185,28 @@ SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
                 "date": r"\b20\d\d-[01]\d-[0-3]\d\b",
                 "ported-from": r"(?i)\bported from\b",
             },
+            # History in code comments, on the same runs: one regex per name, and an empty value
+            # turns that pattern off. An alternative with a lookbehind matches only where no word
+            # comes before it, because the same words in mid-sentence state a fact.
+            "historyPatterns": {
+                "used-to": (
+                    r"(?i)\b(?:this|that|which|there) used to\b|\bused to be\b"
+                    r"|(?<![\w,] )\b(?:it|we|they) used to\b"
+                ),
+                "formerly": (
+                    r"(?i)\b(?:formerly|previously (?:known as|called|named)"
+                    r"|(?:was|were) renamed to|(?:was|were) moved here)\b"
+                    r"|(?<![\w,] )\b(?:renamed|moved) from\b"
+                ),
+                "before-change": (
+                    r"(?i)\b(?:(?:before|after) this (?:change|commit|fix|refactor)"
+                    r"|in the old (?:version|code|implementation))\b"
+                ),
+                "landed": (
+                    r"(?i)\b(?:landed|merged|added|removed|fixed|changed) (?:on|in) "
+                    r"(?:\d{4}-\d{2}-\d{2}|v?\d+\.\d+(?:\.\d+)?)\b"
+                ),
+            },
             "commentExclude": [
                 "docs/**",
                 ".claude/**",

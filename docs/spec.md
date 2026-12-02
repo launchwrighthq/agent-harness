@@ -145,9 +145,12 @@ writes each linked file into the board for the page:
 - A linked file is a `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif` or `.svg` file.
 - An `href` that is a `data:` URI, a URL or a `#fragment` stays as it is.
 
-The `Board` class of the `lw-spec-mockup` skill embeds its art as `data:` URIs, so only a board
-with a hand-written `<image>` link takes this path. The page holds each linked file in base64,
-so it grows by about 1.8 times the size of the file.
+The `Board` class of the `lw-spec-mockup` skill embeds its art as `data:` URIs by default. Its
+calls `image`, `screenshot` and `crop` take `link=True`, which writes the path from the folder
+of the board to the picture and embeds nothing. Such a board and a board with a hand-written
+`<image>` link take this path. `link=True` refuses a picture outside the repository, and the
+renderer needs the picture under `assets/`. The page holds each linked file in base64, so it
+grows by about 1.8 times the size of the file.
 
 The renderer cannot write a linked file into the board in four cases. Such a board has a board
 problem. A board problem does not follow `specs.missingAssets`: in the mode `refuse` and in the
@@ -185,6 +188,7 @@ lists every call. These calls are generic, so a project needs no copy of them:
 | `link(x, y, label, t)` | An underlined text link in the accent. |
 | `embed_font(family, path)` | An `@font-face` with the font file in base64, so text renders the same on each machine. It reads `.woff2`, `.woff`, `.ttf` and `.otf`. |
 | `clip(x, y, w, h, r)`, `clip_end()` | A clip region for the marks between the two calls. |
+| `gradient(stops, x2, y2, radial, x1=, y1=)` | A gradient fill from the start `x1`, `y1` to the end `x2`, `y2`. The start is the top left corner unless the call names it. A radial fill ignores the four. |
 | `tokens(files, theme, sets=)` | The token values of `light`, of `dark`, or of a set that `sets` names with its selectors, such as `sets={"contrast": (".contrast",)}` for `theme="contrast"`. An unknown `theme` raises. |
 | `sidebar_app(...)`, `console_phone(...)` | The frame of an admin console, on desktop and in a phone browser. |
 

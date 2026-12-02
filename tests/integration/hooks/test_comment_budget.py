@@ -106,6 +106,24 @@ def test_denies_a_terraform_block_over_the_cap_of_its_override(tmp_path: Path) -
     assert "infra/main.tf would get a 2-line comment block, cap 1" in reason
 
 
+def test_denies_two_comment_lines_in_a_row_in_a_toml_file_under_its_override(
+    tmp_path: Path,
+) -> None:
+    config = '[harness.comments.overrides."**/*.toml"]\nmaxBlock = 1\nminLines = 0\n'
+    project = project_on_main(tmp_path, config)
+    commit(project)
+    path = str(project / "settings.toml")
+    stacked = {"file_path": path, "content": "# a\n# b\nname = 1\n"}
+    spaced = {"file_path": path, "content": "# a\nname = 1\n# b\nport = 2\n"}
+
+    assert run(project, "PreToolUse", "Write", spaced) == ""
+    out = json.loads(run(project, "PreToolUse", "Write", stacked))["hookSpecificOutput"]
+
+    assert out["permissionDecision"] == "deny"
+    reason = out["permissionDecisionReason"]
+    assert "settings.toml would get a 2-line comment block, cap 1" in reason
+
+
 def test_holds_the_opening_block_of_an_env_template_to_its_head_cap(tmp_path: Path) -> None:
     caps = "headBlock = 3\nmaxBlock = 1\nminLines = 0\n"
     project = project_on_main(tmp_path, f'[harness.comments.overrides."**/.env*.example"]\n{caps}')

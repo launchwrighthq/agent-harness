@@ -95,6 +95,10 @@ NO_GIT = [
     "env FOO=1 bash -c 'echo $HOME'",
     "cat <<'EOF' > notes.md\nit's $(git) text\nEOF",
     'echo "unclosed',
+    "X=$(gh api repos/o/r -q .html_url | sed 's#https://github.com/##'); echo $X",
+    "for w in $(ls .github/workflows); do echo $w; done",
+    "for r in $(gh api repos/o/r/git/refs -q '.[].ref'); do echo $r; done",
+    "echo $(gh repo view git@github.com:o/r.git --json name)",
 ]
 RUNNERS = [
     "env git status",
@@ -147,6 +151,8 @@ COMPUTED = [
     'echo "$(git log)"',
     "sha=$(git rev-parse HEAD)",
     "x=$(echo gi''t)",
+    "x=$(/usr/bin/git${IFS}stash)",
+    "for n in 1 2; do echo $(gh pr view $n; git stash); done",
     "git log $(echo --all)",
     "git log `echo --all`",
     'git log "$REF"',
@@ -663,6 +669,35 @@ def test_lets_a_session_in_a_worktree_run_git_in_a_sibling_worktree(
     ]
 
     assert got == ["silent", "silent", "silent", "deny"]
+
+
+def test_lets_a_session_read_history_tags_and_remote_refs_in_a_peer_worktree(
+    project: Path, worktrees: tuple[Path, Path]
+) -> None:
+    own, peer = worktrees
+    hook_project.install_hooks(own)
+    reads = [
+        f"git -C {peer} rev-list --count HEAD",
+        f"git -C {peer} rev-list main..HEAD | head -3",
+        f"git -C {peer} name-rev HEAD",
+        f"git -C {peer} count-objects -v",
+        f"git -C {peer} ls-remote --tags origin",
+        f"git -C {peer} tag",
+        f"git -C {peer} tag -l 'v*'",
+        f"git -C {peer} tag --list --contains HEAD",
+    ]
+    writes = [
+        f"git -C {peer} tag v1",
+        f"git -C {peer} tag -d v1",
+        f"git -C {peer} tag -a v1 -m x",
+    ]
+
+    got = hook_project.verdicts(own, HOOK, reads + writes, own)
+
+    assert list(zip(reads + writes, got, strict=True)) == [
+        *((c, "silent") for c in reads),
+        *((c, "deny") for c in writes),
+    ]
 
 
 def test_lets_git_run_in_a_repository_that_the_config_lists(tmp_path: Path, outside: Path) -> None:

@@ -43,6 +43,43 @@ def test_reports_the_references_of_the_added_lines_only(repo: Path, ah: Ah) -> N
     assert all(" spec-ref " in line for line in lines)
 
 
+def test_reports_the_history_of_the_added_lines_only(repo: Path, ah: Ah) -> None:
+    git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    old = "// This used to be a map.\nexport const a = 1;\n"
+    write(repo, "src/queue.mts", old)
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "feat")
+    write(repo, "src/queue.mts", old + "// Renamed from b.\nexport const c = 2;\n")
+    write(repo, "src/fresh.py", "# the key used to sign the token\nx = 1  # Added in 0.4.1\n")
+    write(repo, "notes.toml", "# Formerly a list.\nx = 1\n")
+
+    done = ah("lint", "--changed")
+
+    assert done.returncode == 1, done.stderr
+    tail = ": a comment tells history. Put it in the commit message or the docs"
+    assert done.stdout.splitlines() == [
+        f'src/fresh.py:2:10 history landed "Added in 0.4.1"{tail}',
+        f'src/queue.mts:3:4 history formerly "Renamed from"{tail}',
+    ]
+
+
+def test_sweeps_the_history_of_every_line_and_turns_one_pattern_off(repo: Path, ah: Ah) -> None:
+    write(repo, "src/a.mts", "// This used to be a map.\n// Formerly a list.\n")
+
+    swept = ah("lint", "--refs", "src")
+    write(repo, ".agents/harness.toml", '[harness.lint.historyPatterns]\nformerly = ""\n')
+    narrowed = ah("lint", "--refs", "src")
+
+    assert [line.split(" ")[1:3] for line in swept.stdout.splitlines()] == [
+        ["history", "used-to"],
+        ["history", "formerly"],
+    ]
+    assert [line.split(" ")[1:3] for line in narrowed.stdout.splitlines()] == [
+        ["history", "used-to"]
+    ]
+
+
 def test_passes_a_branch_with_no_new_reference(repo: Path, ah: Ah) -> None:
     base_with_old_references(repo)
     write(repo, "src/queue.mts", "// N1 old reference\nexport const a = 2;\n")

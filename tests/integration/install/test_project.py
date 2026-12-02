@@ -8,6 +8,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from agent_harness import __version__, config
+from agent_harness.install import project
+
 # The `ah` fixture of conftest.py: run a launcher in the test repository.
 Ah = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -1437,31 +1442,154 @@ def test_refuses_an_agents_skills_mode_outside_the_two_values(
     )
 
 
-REMOVED_HOOKS = "warning: this install removed"
+RETIRED_HOOKS = "warning: this install retired"
+RM_GUARD_FILE = ".claude/agent-harness/hooks/rm_guard.py"
+SESSION_NOTE_FILE = ".claude/agent-harness/hooks/session_note.sh"
+LOCK = ".claude/agent-harness/lock.json"
 
 
-def test_warns_once_of_a_removed_hook_file_and_says_to_restart_the_sessions(
+def rename_hook(package: Path, old: str, new: str) -> None:
+    (package / old).rename(package / new)
+    manifest = package / "harness.toml"
+    manifest.write_text(manifest.read_text().replace(old, new))
+
+
+def install_as(
+    version: str, repo: Path, package: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    """Install in this process as the package version `version`. Returns the printed lines."""
+    monkeypatch.setattr(project, "__version__", version)
+    lines: list[str] = []
+    project.install_project(repo, config.load(repo), package, [], lines.append)
+    return lines
+
+
+def test_retires_a_dropped_hook_file_and_says_to_restart_the_sessions(
     repo: Path, package: Path, ah: Ah
 ) -> None:
     ah("install", "--project", FROM, str(package))
-    (package / "hooks/rm_guard.py").rename(package / "hooks/rm_check.py")
-    manifest = package / "harness.toml"
-    manifest.write_text(manifest.read_text().replace("hooks/rm_guard.py", "hooks/rm_check.py"))
+    rename_hook(package, "hooks/rm_guard.py", "hooks/rm_check.py")
+    rename_hook(package, "hooks/session_note.sh", "hooks/session_start.sh")
 
     done = ah("install", "--project", FROM, str(package))
+    lock = read_json(repo / LOCK)
+    checked = ah("check")
+    before = snapshot(repo)
     again = ah("install", "--project", FROM, str(package))
 
     assert done.returncode == 0, done.stderr
-    assert [line for line in done.stdout.splitlines() if line.startswith("warning:")] == [
-        f"{REMOVED_HOOKS} 1 hook files: .claude/agent-harness/hooks/rm_guard.py."
-        " An agent session that runs now still calls them, and each call fails."
-        " Restart every running agent session."
+    lines = done.stdout.splitlines()
+    assert [line for line in lines if line.startswith("warning:")] == [
+        f"{RETIRED_HOOKS} 2 hook files: {RM_GUARD_FILE}, {SESSION_NOTE_FILE}."
+        " A no-op stays at each path until the release line after the next, so an older"
+        " settings file still passes. Restart each running agent session to load the new hooks."
     ]
-    assert not (repo / ".claude/agent-harness/hooks/rm_guard.py").exists()
-    assert REMOVED_HOOKS not in again.stdout
+    assert [line for line in lines if RM_GUARD_FILE in line or SESSION_NOTE_FILE in line][:2] == [
+        f"retired {RM_GUARD_FILE}",
+        f"retired {SESSION_NOTE_FILE}",
+    ]
+    assert lock["retired"] == {RM_GUARD_FILE: __version__, SESSION_NOTE_FILE: __version__}
+    assert {RM_GUARD_FILE, SESSION_NOTE_FILE} <= set(lock["files"])
+    assert (repo / SESSION_NOTE_FILE).stat().st_mode & 0o100
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert again.stdout.splitlines()[-1].endswith("nothing changed")
+    assert RETIRED_HOOKS not in again.stdout
+    assert snapshot(repo) == before
 
 
-def test_prints_no_removed_hook_warning_when_an_install_removes_a_file_that_no_hook_calls(
+def test_runs_a_retired_hook_as_a_no_op_with_the_interpreter_of_its_old_command(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+    rename_hook(package, "hooks/rm_guard.py", "hooks/rm_check.py")
+    rename_hook(package, "hooks/session_note.sh", "hooks/session_start.sh")
+    ah("install", "--project", FROM, str(package))
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+
+    runs = [
+        subprocess.run(
+            [program, str(repo / rel), "PreToolUse"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for program, rel in ((sys.executable, RM_GUARD_FILE), ("bash", SESSION_NOTE_FILE))
+    ]
+
+    assert [(run.returncode, run.stdout, run.stderr) for run in runs] == [(0, "", ""), (0, "", "")]
+    assert "A retired hook." in (repo / RM_GUARD_FILE).read_text()
+
+
+def test_reports_an_edited_and_a_missing_retired_hook_in_the_check(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+    rename_hook(package, "hooks/rm_guard.py", "hooks/rm_check.py")
+    rename_hook(package, "hooks/session_note.sh", "hooks/session_start.sh")
+    ah("install", "--project", FROM, str(package))
+    (repo / RM_GUARD_FILE).write_text("print('x')\n")
+    (repo / SESSION_NOTE_FILE).unlink()
+
+    checked = ah("check")
+
+    assert checked.returncode == 1
+    assert checked.stdout.splitlines() == [
+        ALWAYS,
+        f"{RM_GUARD_FILE} edited",
+        f"{SESSION_NOTE_FILE} missing",
+    ]
+
+
+def test_keeps_a_retired_hook_through_the_next_release_line_and_removes_it_after(
+    repo: Path, package: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_as("1.4.0", repo, package, monkeypatch)
+    rename_hook(package, "hooks/rm_guard.py", "hooks/rm_check.py")
+    install_as("1.4.2", repo, package, monkeypatch)
+    no_op = (repo / RM_GUARD_FILE).read_bytes()
+
+    install_as("1.5.9", repo, package, monkeypatch)
+    kept = (repo / RM_GUARD_FILE).read_bytes(), read_json(repo / LOCK)["retired"]
+    last = install_as("1.6.0", repo, package, monkeypatch)
+    lock = read_json(repo / LOCK)
+
+    assert kept == (no_op, {RM_GUARD_FILE: "1.4.2"})
+    assert f"removed {RM_GUARD_FILE}" in last
+    assert not (repo / RM_GUARD_FILE).exists()
+    assert "retired" not in lock
+    assert RM_GUARD_FILE not in lock["files"]
+    assert project.check_project(repo, config.load(repo)) == []
+
+
+def test_replaces_a_retired_hook_with_the_hook_file_that_returns(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+    rename_hook(package, "hooks/rm_guard.py", "hooks/rm_check.py")
+    ah("install", "--project", FROM, str(package))
+    rename_hook(package, "hooks/rm_check.py", "hooks/rm_guard.py")
+
+    done = ah("install", "--project", FROM, str(package))
+    lock = read_json(repo / LOCK)
+
+    assert done.returncode == 0, done.stderr
+    assert f"wrote {RM_GUARD_FILE}" in done.stdout.splitlines()
+    assert (repo / RM_GUARD_FILE).read_text() == (package / "hooks/rm_guard.py").read_text()
+    assert lock["retired"] == {".claude/agent-harness/hooks/rm_check.py": __version__}
+    assert RM_GUARD_FILE in lock["files"]
+    assert ah("check").returncode == 0
+
+
+def test_writes_no_retired_table_into_the_lock_of_an_install_that_retires_no_hook(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+
+    assert "retired" not in read_json(repo / LOCK)
+
+
+def test_prints_no_retired_hook_warning_when_an_install_removes_a_file_that_no_hook_calls(
     repo: Path, package: Path, ah: Ah
 ) -> None:
     ah("install", "--project", FROM, str(package))
@@ -1474,4 +1602,39 @@ def test_prints_no_removed_hook_warning_when_an_install_removes_a_file_that_no_h
 
     assert done.returncode == 0, done.stderr
     assert "removed .claude/agent-harness/hooks/edit_check.py" in done.stdout.splitlines()
-    assert REMOVED_HOOKS not in done.stdout
+    assert RETIRED_HOOKS not in done.stdout
+
+
+def test_skips_the_git_settings_in_the_check_on_request(repo: Path, package: Path, ah: Ah) -> None:
+    ah("install", "--project", FROM, str(package))
+    subprocess.run(["git", "-C", str(repo), "config", "--unset", "core.hooksPath"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "harness.globalHooks", "skip"], check=True)
+
+    plain = ah("check")
+    skipped = ah("check", "--no-git-config")
+
+    assert plain.returncode == 1
+    assert plain.stdout.splitlines() == [
+        ALWAYS,
+        "core.hooksPath missing",
+        "harness.globalHooks differs",
+    ]
+    assert skipped.returncode == 0, skipped.stdout + skipped.stderr
+    assert skipped.stdout.splitlines() == [
+        ALWAYS,
+        "ah check: the installed files match the lockfile",
+    ]
+
+
+def test_names_an_edited_file_in_the_check_that_skips_the_git_settings(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+    subprocess.run(["git", "-C", str(repo), "config", "--unset", "core.hooksPath"], check=True)
+    skill = repo / ".claude/skills/lw-demo/SKILL.md"
+    skill.write_text(skill.read_text() + "x")
+
+    checked = ah("check", "--no-git-config")
+
+    assert checked.returncode == 1
+    assert checked.stdout.splitlines() == [ALWAYS, ".claude/skills/lw-demo/SKILL.md edited"]

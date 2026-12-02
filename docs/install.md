@@ -10,12 +10,12 @@ a fact in `.agents/harness.toml`, never in an installed file.
 |---|---|
 | `ah install [--project] [--manifest <path> ...] [--from <package root>] [--replace]` | Installs the package and each extra manifest into the git repository of the current folder. `--project` is the default. `--replace` replaces a project copy (see below). |
 | `ah install --global [--from <package root>]` | Installs the engine and the skills into `~/.claude`. No hook, no rule, no registry and no git hook. |
-| `ah check [--global]` | Exits 1 and prints `<path> <kind>` for each part that differs. Also exits 1 when the always-loaded rules are over `harness.rules.maxChars`. Exits 0 when every part matches. |
+| `ah check [--global] [--no-git-config]` | Exits 1 and prints `<path> <kind>` for each part that differs. Also exits 1 when the always-loaded rules are over `harness.rules.maxChars`. Exits 0 when every part matches. `--no-git-config` skips the two settings of the repository config (see "The check"). |
 | `ah rules` | Prints each installed rule and each project rule of `.claude/rules/` with its line count and character count, a subtotal per group, the total, then the size of the always-loaded rules. |
 | `ah selftest` | Runs every fixture of every enabled hook of the installed manifests, for Claude Code and through the Codex adapter. |
 | `ah lint <path ...>` | Prints `file:line:col rule message` for each banned word, banned filler or em dash in Markdown, in code comments and in Python docstrings. Exits 1 on a finding. |
-| `ah lint --changed` | Runs every lint rule, the spec references of `lint.commentPatterns` included, on the lines that are new or changed since the base branch. The files are the tracked files that differ from the commit where HEAD left the base branch, and the untracked files. Exits 1 on a finding. |
-| `ah lint --refs <path ...>` | Prints each spec reference in the comments and docstrings of the named files and folders, on every line. A sweep before a cleanup. Exits 1 on a finding. |
+| `ah lint --changed` | Runs every lint rule, the spec references of `lint.commentPatterns` and the history of `lint.historyPatterns` included, on the lines that are new or changed since the base branch. The files are the tracked files that differ from the commit where HEAD left the base branch, and the untracked files. Exits 1 on a finding. |
+| `ah lint --refs <path ...>` | Prints each spec reference and each history phrase in the comments and docstrings of the named files and folders, on every line. A sweep before a cleanup. Exits 1 on a finding. |
 
 Run the launcher with `python3`: `python3 agent-harness/bin/ah install` from a source tree, or
 `python3 .claude/agent-harness/bin/ah check` in an installed project. `--from` installs from
@@ -31,7 +31,7 @@ another root, for a project in a subfolder of a larger repository. `install`, `c
 |---|---|
 | `.claude/agent-harness/` | The engine: `bin/`, `src/`, `hooks/`, `tools/`, `codex/` and `harness.toml` of the package. Also the source of every rule, skill and git hook of the package: `rules/`, `skills/` and `githooks/`. No client loads a file from these three folders. |
 | `.claude/agent-harness/manifests/<name>/` | The copy of each extra manifest and of its hook and tool files. |
-| `.claude/agent-harness/lock.json` | The package version, the installed manifests, a sha256 per file, the executable files, the skills and the skill links. It also holds a sha256 per rule adapter, and the table `scoped` when the config gives a rule its paths or its generated line. |
+| `.claude/agent-harness/lock.json` | The package version, the installed manifests, a sha256 per file, the executable files, the skills and the skill links. It also holds a sha256 per rule adapter, the table `scoped` when the config gives a rule its paths or its generated line, and the table `retired` when the install keeps a retired hook. |
 | `.claude/skills/<id>/` | Every file of each enabled skill. |
 | `.claude/rules/lw/<file>` | Each enabled rule. A rule with `paths` gets a `paths:` front matter block. `[harness.rules.paths]` replaces the paths of a rule. |
 | `.githooks/<name>` | The git hook dispatcher, one copy per client-side hook name (see "Git hooks" in `docs/hooks.md`). `.githooks/harness/` holds each enabled git hook and its files. `core.hooksPath` of the repository config becomes the absolute path of `.githooks/` in the main checkout when it is unset or the relative `.githooks`. `receive.denyCurrentBranch` becomes `updateInstead` when it is unset, so the `lw-land` push updates the base checkout. The git config key `harness.globalHooks` gets the value of `harness.githooks.global`. |
@@ -44,14 +44,29 @@ another root, for a project in a subfolder of a larger repository. `install`, `c
 
 A second install with no change writes nothing and prints `nothing changed`. An install removes
 each file and link that the previous lockfile lists and the new one does not. It then removes
-each folder that it leaves empty.
+each folder that it leaves empty. A retired hook is the one exception.
 
-An agent session that runs during the install keeps the hook commands it read at its start. When
-the install removes a hook script that `.claude/settings.json` or `.codex/hooks.json` named before
-the install, such a session still calls the removed path, and each call fails. The install then
-prints one line that lists the removed scripts:
-`warning: this install removed <n> hook files: <paths>. An agent session that runs now still calls them, and each call fails. Restart every running agent session.`
-An install that removes no such script prints no such line. The install writes no stand-in file.
+## Retired hooks
+
+An agent session that runs during the install keeps the hook commands it read at its start. An
+older git worktree keeps its older `.claude/settings.json`. Each one still calls a hook script
+that a new install no longer holds, and a call of a missing file fails.
+
+So the install does not remove a hook script that `.claude/settings.json` or `.codex/hooks.json`
+named before the install. It writes a no-op at the path, a retired hook. The no-op exits 0 and
+prints nothing, so the agent client reads the hook as passed. The file keeps its executable bit.
+The install prints `retired <path>` for each one, then one line:
+`warning: this install retired <n> hook files: <paths>. A no-op stays at each path until the release line after the next, so an older settings file still passes. Restart each running agent session to load the new hooks.`
+An install that retires no script prints no such line.
+
+A session that does not restart runs the no-op in place of the new hook, so restart it.
+
+| Fact | Value |
+|---|---|
+| Suffixes with a no-op | `.py`, `.sh`, `.bash`, `.js`, `.mjs` and `.cjs`. The install removes a script with another suffix. |
+| Lockfile | The table `retired` maps each path to the package version that retired it. `files` holds the sha256 of the no-op, so `ah check` reports an edit as `edited` and a deletion as `missing`. |
+| Lifetime | A hook retired by version X.Y stays through every X.Y and X.(Y+1) install. The first install by a later release line, or by another major version, removes it and prints `removed <path>`. |
+| The hook returns | When a later install holds a file at the path again, that file replaces the no-op and the path leaves `retired`. |
 
 ## Install from the installed copy
 
@@ -337,6 +352,12 @@ an entry that no installed manifest declares:
 
 These lines are information. They do not change the exit code.
 
+`core.hooksPath` and `harness.globalHooks` are settings of one clone, not files, and `ah install`
+sets them. A fresh clone holds neither, so the check reports `core.hooksPath missing` there until
+an install runs. `ah check --no-git-config` skips these two tests and no other test. Use it in
+CI on a fresh clone. Never use it on a developer machine: a missing hooks path there means that
+the git hooks do not run.
+
 `ah install` and `ah check` also print one warning line for each absolute or `~/` entry of
 `harness.workspace.repos`. Such an entry names a folder of one machine. Write the entry relative
 to the main checkout instead, such as `../client` or `../*`. The warning does not change the exit
@@ -472,9 +493,17 @@ The installer reads these keys of `[harness]` in `.agents/harness.toml`:
 | `plainEnvFiles` | `[]` | Env files that an agent may read, each as one exact file name. An entry with `*` or `?`, and an entry that a pattern of `guardedFiles` or `secretFiles` matches, fails the install and the check. A list that is not empty adds one line to the installed `secrets` rule. |
 | `lint.words`, `lint.allow` | `[]` | More banned words for `ah lint`, and words that this project allows. An allowed word is also never a spec reference, for example `allow = ["R2", "D1"]` for the storage products of those names. |
 | `lint.commentPatterns` | `spec-id`, `spec-section`, `date`, `ported-from` | One regular expression per name. `ah lint --changed` and `ah lint --refs` report each match in a code comment or a Python docstring as `spec-ref`. `spec-id` matches a row, decision or phase ID such as `N31`, `R40`, `(A9)` or `P2-D4`. `spec-section` matches `spec 4.2`. `date` matches `2026-11-23`. `ported-from` matches "ported from". A project sets one name to change its pattern, or to `""` to turn it off. |
-| `lint.commentExclude` | `docs/**`, `.claude/**`, `.agents/**`, `.codex/**`, `**/node_modules/**`, `**/dist/**` | The paths that the spec reference check leaves out. It never reads Markdown, `.toml` or `.yaml` files. |
+| `lint.historyPatterns` | `used-to`, `formerly`, `before-change`, `landed` | One regular expression per name. `ah lint --changed` and `ah lint --refs` report each match in a code comment or a Python docstring as `history`. `used-to` matches "this used to", "there used to", "used to be" and "It used to" at the start of a sentence. `formerly` matches "formerly", "previously known as", "was renamed to", "was moved here" and "Renamed from" or "Moved from" at the start of a sentence. `before-change` matches "before this change", "after this fix" and "in the old code". `landed` matches a verb with a date or a version, such as "added in 0.4.1" or "fixed on 2026-11-23". A project sets one name to change its pattern, or to `""` to turn it off. |
+| `lint.commentExclude` | `docs/**`, `.claude/**`, `.agents/**`, `.codex/**`, `**/node_modules/**`, `**/dist/**` | The paths that the spec reference check and the history check leave out. They never read Markdown, `.toml` or `.yaml` files. |
 
 A line that holds `lw-lint-ok` is not linted, for a line that must quote a banned form. A comment
 of the form `lw-gap N3: <when to remove it>` is no spec reference: it marks a gap that a spec
 keeps open, and the spec row names the condition that removes it. A Python file that does not
 parse gives one `parse-error` finding, because lint cannot read its docstrings.
+
+The history patterns are narrow, so a comment that states a fact passes: "the key used to sign
+the token", "the file is no longer executable" and "a path renamed from another path" are not
+history. A spec reference inside a history phrase, such as the date of "fixed on 2026-11-23", is
+part of the one `history` finding. `lint.allow` passes one exact phrase, for example
+`allow = ["removed in 3.12"]` for a fact about a supplier release. The `lw-gap` comment and the
+`lw-lint-ok` line pass the history check too.

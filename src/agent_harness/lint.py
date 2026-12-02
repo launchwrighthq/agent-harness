@@ -1,6 +1,6 @@
 """`ah lint`: banned words, banned fillers and em dashes in Markdown and in code comments.
 
-`--changed` and `--refs` add the spec references of `comment_refs`.
+`--changed` and `--refs` add the spec references and the history of `comment_refs`.
 """
 
 from __future__ import annotations
@@ -339,8 +339,10 @@ USAGE = """usage: ah lint <path ...>
        ah lint --refs <path ...>
 
 <path ...>       banned words, fillers and em dashes in Markdown, code comments and docstrings
---changed        every rule, spec references included, on the lines added since the base branch
---refs <path>    spec references (harness.lint.commentPatterns) in comments, on every line"""
+--changed        every rule, spec references and history included, on the lines added since
+                 the base branch
+--refs <path>    spec references (harness.lint.commentPatterns) and history
+                 (harness.lint.historyPatterns) in comments, on every line"""
 
 
 def main(argv: list[str]) -> int:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
+import os
 import re
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 # .claude/skills/lw-spec-mockup/boards.py: the project root is three folders up.
@@ -45,6 +47,9 @@ GUTTER = 48
 
 # The font files that `embed_font` reads, each with its CSS `format()` name.
 FONT_FORMATS = {"woff2": "woff2", "woff": "woff", "ttf": "truetype", "otf": "opentype"}
+
+# The href of a linked picture in a part, until `Board.svg` knows the folder of the board.
+LINK_RE = re.compile("\x00(\\d+)\x00")
 
 
 # The colour roles of the base pieces (`button`, `field`, `dialog` and the rest), each mapped to
@@ -357,6 +362,7 @@ class Board:
         self.roles = {**ROLES, **(roles or {})}
         self.parts: list[str] = []
         self._defs: list[str] = []
+        self._links: list[Path] = []
         self._clip = 0
 
     def role(self, t: Mapping[str, str], name: str) -> str:
@@ -447,9 +453,11 @@ class Board:
     def clip_end(self) -> None:
         self.add("</g>")
 
-    def gradient(self, stops: list[tuple], x2=1, y2=0, radial=False) -> str:
-        """A fill of `[(offset, colour), ...]`, left to right unless `x2`, `y2` say. A third value
-        in a stop is its opacity: `(1, t["bg"], 0)` fades a token out. Gives `url(#id)`."""
+    def gradient(self, stops: list[tuple], x2=1, y2=0, radial=False, *, x1=0, y1=0) -> str:
+        """A fill of `[(offset, colour), ...]`, left to right unless `x1`, `y1` (the start) and
+        `x2`, `y2` (the end) say: `x1=1, y1=1, x2=0, y2=0` runs from the bottom right corner. A
+        radial fill has no start and no end, so it ignores the four. A third value in a stop is
+        its opacity: `(1, t["bg"], 0)` fades a token out. Gives `url(#id)`."""
         self._clip += 1
         gid = f"grad{self._clip}"
         body = "".join(
@@ -462,20 +470,35 @@ class Board:
             self._defs.append(f'<radialGradient id="{gid}">{body}</radialGradient>')
         else:
             self._defs.append(
-                f'<linearGradient id="{gid}" x1="0" y1="0" x2="{x2}" y2="{y2}">{body}'
+                f'<linearGradient id="{gid}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">{body}'
                 "</linearGradient>"
             )
         return f"url(#{gid})"
 
-    def image(self, path: str | Path, x, y, w, h, r=0, fit="slice"):
-        """Real art from the repository, embedded as base64. Never a stand-in."""
+    def _link(self, p: Path) -> str:
+        """The stand-in href of a picture that the board links. The picture must be a file of the
+        repository, because a path out of it works on one machine only."""
+        with p.open("rb"):
+            pass
+        file = p.resolve()
+        if not file.is_relative_to(ROOT):
+            raise ValueError(f"{file} is outside the repository {ROOT}: a board links no such file")
+        self._links.append(file)
+        return f"\x00{len(self._links) - 1}\x00"
+
+    def image(self, path: str | Path, x, y, w, h, r=0, fit="slice", *, link: bool = False):
+        """Real art from the repository, embedded as base64. Never a stand-in. With `link`, the
+        SVG holds the path from its folder to the picture and no copy of it."""
         p = _path(path)
-        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-        data = base64.b64encode(p.read_bytes()).decode()
+        if link:
+            href = self._link(p)
+        else:
+            mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+            href = f"data:{mime};base64,{base64.b64encode(p.read_bytes()).decode()}"
         mode = "xMidYMid slice" if fit == "slice" else "xMidYMid meet"
         clip = self._clip_rect(x, y, w, h, r)
         self.add(
-            f'<image href="data:{mime};base64,{data}" x="{x}" y="{y}" width="{w}" height="{h}" '
+            f'<image href="{href}" x="{x}" y="{y}" width="{w}" height="{h}" '
             f'preserveAspectRatio="{mode}"{clip}/>'
         )
 
@@ -493,17 +516,21 @@ class Board:
         )
         return f"'{family}'"
 
-    def crop(self, path: str | Path, x, y, w, h, sx, sy, sw, sh, r=0):
-        """A region of a real PNG capture, in the capture's pixels, drawn into a box."""
+    def crop(self, path: str | Path, x, y, w, h, sx, sy, sw, sh, r=0, *, link: bool = False):
+        """A region of a real PNG capture, in the capture's pixels, drawn into a box. `link` is
+        that of `image`."""
         raw = _path(path).read_bytes()
         if raw[:8] != b"\x89PNG\r\n\x1a\n":
             raise ValueError(f"{Path(path).name}: crop reads PNG only")
         iw, ih = int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
-        data = base64.b64encode(raw).decode()
+        if link:
+            href = self._link(_path(path))
+        else:
+            href = f"data:image/png;base64,{base64.b64encode(raw).decode()}"
         clip = self._clip_rect(x, y, w, h, r)
         self.add(
             f'<g{clip}><svg x="{x}" y="{y}" width="{w}" height="{h}" viewBox="{sx} {sy} {sw} {sh}" '
-            f'preserveAspectRatio="xMidYMin slice"><image href="data:image/png;base64,{data}" '
+            f'preserveAspectRatio="xMidYMin slice"><image href="{href}" '
             f'width="{iw}" height="{ih}"/></svg></g>'
         )
 
@@ -611,12 +638,20 @@ class Board:
         return Frame(x, y, PHONE_W, PHONE_H, top, y + PHONE_H - 22)
 
     def screenshot(
-        self, path: str | Path, x, y, w: int = PHONE_W, h: int = PHONE_H, r: int = 44
+        self,
+        path: str | Path,
+        x,
+        y,
+        w: int = PHONE_W,
+        h: int = PHONE_H,
+        r: int = 44,
+        *,
+        link: bool = False,
     ) -> Frame:
         """A real capture of the shipped screen, for the `Today` column. It is cropped, never
-        stretched."""
+        stretched. `link` is that of `image`."""
         self.rect(x, y, w, h, "#000000", r=r)
-        self.image(path, x, y, w, h, r=r, fit="slice")
+        self.image(path, x, y, w, h, r=r, fit="slice", link=link)
         return Frame(x, y, w, h, y, y + h)
 
     def desktop(
@@ -853,24 +888,38 @@ class Board:
         self.rect(x + 322, y + 5, 24, 12, "none", r=3.5, stroke=ink, sw=1.2)
         self.rect(x + 324, y + 7, 19, 8, ink, r=2)
 
-    def svg(self) -> str:
+    def svg(self, folder: str | Path | None = None) -> str:
+        """The SVG text. `folder` is where the file goes: a board with a linked picture needs it,
+        and `save` passes it."""
         defs = f"<defs>{''.join(self._defs)}</defs>" if self._defs else ""
+        parts = "".join(self.parts)
+        if self._links:
+            if folder is None:
+                raise ValueError("this board links a picture, so svg() needs folder=. Call save().")
+            base = _path(folder).resolve()
+
+            def href(m: re.Match) -> str:
+                rel = os.path.relpath(self._links[int(m.group(1))], base)
+                return quote(Path(rel).as_posix())
+
+            parts = LINK_RE.sub(href, parts)
         return (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{self.h}" '
             f'viewBox="0 0 {self.w} {self.h}" font-family="{escape(self.font)}">{defs}'
             f'<rect width="{self.w}" height="{self.h}" '
-            f'fill="{self.bg}"/>{"".join(self.parts)}</svg>'
+            f'fill="{self.bg}"/>{parts}</svg>'
         )
 
     def save(self, path: str | Path) -> Path:
         p = _path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(self.svg())
+        p.write_text(self.svg(p.parent))
         return p
 
 
 def render(svg: str | Path, png: str | Path, w: int, h: int) -> Path:
-    """Takes a screenshot of an SVG with headless Chrome. READ the PNG after: that is the check."""
+    """Takes a screenshot of an SVG with headless Chrome. READ the PNG after: that is the check.
+    Chrome opens the SVG file itself, so it loads a linked picture from the path beside it."""
     chrome = (
         shutil.which("google-chrome")
         or shutil.which("chromium")

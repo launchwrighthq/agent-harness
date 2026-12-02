@@ -278,19 +278,23 @@ maxLineLength = 100
 
 ### Config files
 
-The budget also knows four kinds of config file, and it scans `#` lines in them:
+The budget also knows seven kinds of config file, and it scans `#` lines in them:
 
 | Kind | Paths |
 |---|---|
 | YAML, such as a workflow | `*.yml`, `*.yaml` |
+| TOML | `*.toml` |
 | Dockerfile | `Dockerfile`, `Dockerfile.<name>`, `<name>.dockerfile` |
+| Caddyfile | `Caddyfile`, `Caddyfile.<name>`, `<name>.caddyfile` |
+| Ignore file | `.gitignore`, `.dockerignore`, `.prettierignore` and each other `.<letters>ignore` |
 | Env template | `.env.example`, `.env.<name>.example` |
 | Terraform | `*.tf` (in the default `include` list) |
 
-The budget reads a YAML file, a Dockerfile or an env template only when a pattern of
+Each kind but Terraform is opt-in. The budget reads such a file only when a pattern of
 `comments.overrides` or of `comments.include` names it. With no such pattern, the budget skips
 these files. A file of `comments.exclude` stays out. The budget never reads a live env file,
-such as `.env` or `.env.production`, whatever pattern names it.
+such as `.env` or `.env.production`, whatever pattern names it. JSON has no comments, so the
+budget never reads a JSON file.
 
 This example caps the env templates and the workflows. An env template gets an opening block of
 3 lines at most. Each other block gets 2 lines: a block title and one comment line of the first
@@ -322,7 +326,22 @@ maxLineLength = 100
 
 A Dockerfile takes the same table under `"**/Dockerfile*"`. The scan does not parse YAML, so a
 line of a block scalar that starts with `#`, such as a comment in a `run: |` script, counts as a
+comment line. A line of a multi-line TOML string that starts with `#` counts as a comment line
+too. In an ignore file, the pattern `\#name` is code, and an indented `#` line counts as a
 comment line.
+
+`maxBlock = 1` and `longBlock = 1` refuse two comment lines in a row. This override gives each
+TOML key one comment line at most:
+
+```toml
+[harness.comments.overrides."**/*.toml"]
+maxBlock = 1
+longBlock = 1
+minLines = 0
+```
+
+Two comment lines with a key between them pass. Two comment lines in a row give
+`pyproject.toml has a 2-line comment block, cap 1`.
 
 A project that moves to the budget with files over a cap names each of them in
 `comments.exclude`. That list is the exemption register. It only shrinks: a file leaves the list
@@ -565,6 +584,11 @@ In this repository every other worktree and the main checkout stay refused. In a
 `harness.workspace.repos` the main checkout and every worktree are open. A git change in the
 scratchpad or another unlisted folder stays refused.
 
+A git command that changes no state runs in every checkout of the project, a peer worktree
+included: `status`, `log`, `show`, `diff`, `rev-parse`, `rev-list`, `name-rev`, `count-objects`,
+`ls-remote`, `for-each-ref` and the other reads, and a tag listing (`git tag`, `git tag -l`,
+`git tag --list`). `git tag <name>` and `git tag -d` are changes.
+
 ## Git configuration in an agent command
 
 `workspace-guard` lets `git -c` set only a key that `workspace.gitConfigAllow` names. A `*`
@@ -620,6 +644,11 @@ A command that involves git may only be steps joined by `&&`, `;` or a newline:
 Every other form is refused with one message that names these shapes: a runner (`env`, `xargs`,
 `timeout`, `sudo`, `eval`, `bash -c`, ...), a compound command, a subshell, a function, a
 substitution, a variable, a glob, `||`, a background `&` and redirection to a file.
+
+A command involves git when a word has the name `git`, or when a substitution holds the word
+`git`. `github`, `.github`, `repo.git`, `git@host` and a path part such as `git/refs` are other
+words. So `for n in $(gh api repos/o/r/git/refs -q '.[].ref'); do echo $n; done` gets no git
+check, and `echo $(gh pr view 1; git stash)` is refused.
 
 The guard reads a command as bash reads it. In a `$( )` or `<( )` substitution, a `#` that starts
 a word opens a comment to the end of the line, and the `)` after a `case` pattern closes nothing.
@@ -712,6 +741,14 @@ a regex class in such a body passes. The literal name scan still reads the body,
 after the delimiter are commands like any other. perl, ruby and the other interpreters keep the
 full scan, because a backtick or a pipe `open` there runs a shell. A line that opens the heredoc
 and holds a `#`, a backtick, `$(` or `((` keeps the whole command scanned.
+
+A star operator of an inline Python program is no glob. The program is that heredoc body, or
+the one quoted word after `python3 -c` or `python -c`, in single quotes or in double quotes with
+no `\`, `$` or backtick. When the program parses as Python, the scans skip each `*`, `**`, `*=`
+and `**=` operator in it, so `python3 -c 'print(2 ** 10)'` and a body with `f(**options)` pass,
+also when the body starts a program. A star in a string or a comment of the program stays a
+glob: `os.system('cat *.pem')` is refused. A body that does not parse, an unquoted heredoc and
+every word outside the program keep the full scan.
 
 The glob scan also skips the quoted body that a text step takes as stdin, because the body is a
 message or data and no file argument. A text step is one of these:
