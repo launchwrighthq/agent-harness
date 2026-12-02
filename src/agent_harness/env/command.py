@@ -278,6 +278,8 @@ def cmd_set(ctx: Context, argv: list[str], stdin: Callable[[], str]) -> int:
         value = str(args.flags["--value"])
     else:
         raise UsageError("set needs --value <v> or --stdin")
+    if envfile.FOLDED_PEM.match(value):
+        value = value.replace("\\n", "\n")
     path = ctx.at(name)
     if ctx.settings.get("declarations"):
         _check_declared(ctx, path, key, value)
@@ -288,12 +290,12 @@ def cmd_set(ctx: Context, argv: list[str], stdin: Callable[[], str]) -> int:
 
 def _check_declared(ctx: Context, path: Path, key: str, value: str) -> None:
     """With declarations configured, `set` writes only a declared key, as one line, into a
-    file that holds only declared keys."""
+    file that holds only declared keys. A PEM key passes: the write folds it onto one line."""
     decl = ctx.declarations()
     declared = decl.find(key)
     if declared is None:
         raise HarnessError(f"{key} is not declared in any declaration file")
-    if "\n" in value or "\r" in value:
+    if ("\n" in value or "\r" in value) and not envfile.PEM.match(value):
         raise HarnessError(f"the value of {key} must be one line")
     if not declarations.matches_type(declared, value):
         raise HarnessError(f"the value of {key} does not match type '{declared.type}'")

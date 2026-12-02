@@ -397,6 +397,33 @@ def test_refuses_to_set_an_undeclared_key_a_wrong_type_or_into_a_stray_file(
     assert (repo / ".env.stray").read_text(encoding="utf-8") == "STRAY=1\n"
 
 
+PEM_KEY = (
+    "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nAAAAfirst\nBBBBsecond\n-----END OPENSSH PRIVATE KEY-----"
+)
+PEM_DECLARED = '[keys.DEPLOY_SSH_KEY]\nblock = "Deploy"\nsecret = true\n'
+
+
+@pytest.mark.parametrize(
+    "stdin",
+    [PEM_KEY + "\n", PEM_KEY.replace("\n", "\\n") + "\n"],
+    ids=["lines", "folded"],
+)
+def test_sets_a_declared_pem_key_given_as_lines_or_folded_onto_one_line(
+    repo: Path, stdin: str
+) -> None:
+    (repo / "env.toml").write_text(PEM_DECLARED, encoding="utf-8")
+    run = Run(repo)
+
+    code = run(
+        "--declarations", "env.toml", "set", "DEPLOY_SSH_KEY", ".env.deploy", "--stdin", stdin=stdin
+    )
+
+    text = (repo / ".env.deploy").read_text(encoding="utf-8")
+    assert (code, run.err) == (0, [])
+    assert len(text.strip().split("\n")) == 2
+    assert envfile.parse(text).values() == {"DEPLOY_SSH_KEY": PEM_KEY}
+
+
 def test_slices_an_app_with_the_declared_values_of_an_environment(repo: Path) -> None:
     (repo / "env.toml").write_text(DECLARED, encoding="utf-8")
     (repo / ".env.example").unlink()
