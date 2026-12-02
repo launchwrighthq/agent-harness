@@ -28,3 +28,9 @@ detail stays, below the plain part.
 - **A repository noun gets a gloss of five words or fewer** the first time a message uses it.
 - **A number carries its unit and what it compares to.** "4.6 seconds, about one download",
   never "4.6".
+- **A row ID never stands alone.** Each time a message to the user names `R4`, `D8` or `A3`, the
+  same sentence or table cell says in a few words what the row is. The words come first, and the
+  ID follows in parentheses: "Needs the app on the new version (R4) first", never "Needs R4
+  first" and never "R5 to R7".
+- **A table cell stands by itself.** It never says "same" or "see above", and never points at
+  another row by its ID alone.
