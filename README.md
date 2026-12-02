@@ -90,6 +90,14 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.5.3
+
+This release has one fix, and no config changes.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| PEM key in a declared file | No key. `ah env set` writes a PEM key into a file with declared keys. It takes the key as lines or already folded, and folds it onto one line. Before, it refused every multi-line value there. | [docs/env.md](docs/env.md) |
+
 ## Changes in 0.5.2
 
 This release changes one rule, and no command or key differs from 0.5.1.
