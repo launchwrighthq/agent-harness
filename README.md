@@ -90,6 +90,14 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.5.2
+
+This release changes one rule, and no command or key differs from 0.5.1.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Row IDs in a reply | No key. The report rule says that a row ID such as `R4` never stands alone in a message to the user: the same sentence or table cell says what the row is. A table cell never says "same" and never points at another row by its ID alone. | [rules/operator-report.md](rules/operator-report.md) |
+
 ## Changes in 0.5.1
 
 This release has one fix, and no config changes.
