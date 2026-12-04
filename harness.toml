@@ -877,6 +877,12 @@ events = ["Stop"]
 script = "hooks/goal-spec.py"
 timeout = 60
 
+[[hook]]
+id = "reply-row-ids"
+summary = "Hold a turn once when its reply names a row ID with no words, or a table cell points at another row"
+events = ["Stop"]
+script = "hooks/reply-row-ids.py"
+
 # Resource guards
 
 [[hook]]

@@ -34,3 +34,5 @@ detail stays, below the plain part.
   first" and never "R5 to R7".
 - **A table cell stands by itself.** It never says "same" or "see above", and never points at
   another row by its ID alone.
+
+The `reply-row-ids` hook holds a turn once when its reply breaks one of the last two points.

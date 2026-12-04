@@ -26,7 +26,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_harness import HarnessError, config  # noqa: E402
+from agent_harness import HarnessError, config, reply  # noqa: E402
 from agent_harness.spec import layout, render  # noqa: E402
 
 # A folder's own README describes the folder. It has no header block and is not a spec.
@@ -37,8 +37,6 @@ HEAD_LINES = 32
 HEAD_CHUNK = 64 * 1024
 # Where `read_head` gives up and filters nothing, instead of reading a large file whole.
 HEAD_CEILING = 4 * 1024 * 1024
-# How much of the transcript's end `last_reply` reads when the payload carries no reply.
-TAIL_BYTES = 1024 * 1024
 
 
 def repo_root_for(path: Path) -> Path | None:
@@ -229,47 +227,6 @@ def unrendered(root: Path, since: float | None) -> list[Path]:
     return changed
 
 
-def text_of(content: object) -> str:
-    """The words of one transcript message, with every other block left behind."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    return "\n".join(
-        str(block.get("text") or "")
-        for block in content
-        if isinstance(block, dict) and block.get("type") == "text"
-    )
-
-
-def last_reply(payload: dict[str, Any]) -> str:
-    """The reply that ends this turn, from the payload, else from the transcript's end."""
-    message = payload.get("last_assistant_message")
-    if isinstance(message, str):
-        return message
-    raw = payload.get("transcript_path")
-    if not isinstance(raw, str):
-        return ""
-    try:
-        with open(raw, "rb") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, size - TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-    for line in reversed(tail.split("\n")):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict) or record.get("type") != "assistant":
-            continue
-        text = text_of((record.get("message") or {}).get("content"))
-        if text.strip():
-            return text
-    return ""
-
-
 def checkouts(project_root: Path) -> list[Path]:
     """The main checkout of the trusted root, then each worktree under `.claude/worktrees/`."""
     text = str(project_root)
@@ -362,7 +319,7 @@ def stop(payload: dict[str, Any], project_root: Path) -> tuple[int, str | None]:
             lines.append(line)
     # After the renders, so a link to a page this turn wrote counts as working. There is no early
     # return on `stop_hook_active`: a corrected reply passes, and goal-spec holds turns too.
-    broken = broken_links(project_root, last_reply(payload))
+    broken = broken_links(project_root, reply.last_reply(payload))
     if broken:
         held = [
             *lines,

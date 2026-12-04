@@ -10,6 +10,7 @@ names. The hook reads `[harness]` of that project's `.agents/harness.toml`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -115,6 +116,33 @@ def context(event: str, text: str) -> None:
     """Print added context for the model on `event`."""
     answer = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     print(json.dumps(answer, separators=(",", ":"), ensure_ascii=False))
+
+
+def stop_state(hook: str, payload: dict[str, Any], root: Path) -> Path:
+    """The file that holds the findings Stop last held this session for, one per checkout."""
+    session = payload.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "none"
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/claude-{os.getuid()}"
+    name = re.sub(r"[^\w-]", "_", str(session))
+    checkout = hashlib.sha256(str(root).encode()).hexdigest()[:12]
+    return Path(base) / hook / f"{name}-{checkout}"
+
+
+def holds_once(state: Path, found: list[str]) -> bool:
+    """Whether a Stop holds the turn for `found`: once per set of findings.
+
+    The state file is the loop guard: a Stop with the findings of the last held Stop lets the
+    turn end, and a Stop with no finding removes the file. `stop_hook_active` is no guard,
+    because another Stop hook sets it too.
+    """
+    if not found:
+        state.unlink(missing_ok=True)
+        return False
+    mark = hashlib.sha256("\n".join(found).encode()).hexdigest()
+    if state.exists() and state.read_text(encoding="utf-8") == mark:
+        return False
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(mark, encoding="utf-8")
+    return True
 
 
 def name_pattern(pattern: str) -> re.Pattern[str]:

@@ -19,6 +19,7 @@ the config keys it reads, the manifest format and the limits of the guards.
 | `prompt-directives` | UserPromptSubmit | Turns prompt flags (`-u`, `-e`, `-d`) and an embedded `/lw-goal-spec` into added context. A command after a quote mark or a backtick is a quote and adds nothing. |
 | `render-spec` | PostToolUse, Stop | Renders a changed spec to its HTML page (see `docs/spec.md`). |
 | `goal-spec` | Stop | Holds a turn open until the saved spec audit shows zero open rows. |
+| `reply-row-ids` | Stop | Holds a turn once when its reply names a row ID such as `R4` with no words that say what the row is, or when a table cell points at another row. See "Row IDs in a reply". |
 | `local-run-guard` | UserPromptSubmit, PreToolUse | Off by default. Keeps tests, lints and builds on a remote runner unless the user asks for a local run. It refuses only a runner whose folder is in its project: a `cd`, `pushd` or folder option (`--prefix`, `--directory`, `--project`, `--dir`, `--cwd`, `-C`) moves the folder, a linked worktree counts as its main checkout, and a folder it cannot know (`cd "$DIR"`) counts as the project. |
 | `scratch-cap` | PreToolUse (Bash) | Off by default. Runs a scratchpad probe in a cgroup with a memory and CPU cap. Needs `systemd-run` and `jq`. |
 | `comment-budget` | PreToolUse, PostToolUse (Write, Edit), Stop | Off by default. Refuses a write that makes a comment block longer than its cap, and reports the budget findings of the written file as added context. At the end of a turn, holds the turn once for the findings of the files that changed since the base. |
@@ -367,6 +368,33 @@ A Stop with the same findings lets the turn end. A Stop with other findings hold
 again, and a Stop with no finding removes the saved hash. A git failure, a file that is not
 UTF-8 or a state file that the hook cannot write lets the turn end with the reason on stderr.
 The Stop check adds no config key: it runs when the project turns the `comment-budget` hook on.
+
+## Row IDs in a reply
+
+The `operator-report` rule says that a row ID never stands alone in a message to the user. The
+`reply-row-ids` hook checks the reply that ends a turn. It reads the reply from
+`last_assistant_message` of the Stop payload, else from the end of the transcript.
+
+A row ID is one capital letter and one to three digits, such as `R4`, `D8` or `N135`. The hook
+reads each sentence, each list item and each table cell by itself. It leaves out a fenced code
+block, and a code span that holds more than one ID.
+
+| The reply holds | Verdict |
+|---|---|
+| An ID in parentheses, after two words or more in the same sentence or cell: "Needs the app on the new version (R4) first" | Passes. |
+| A table cell that is one ID, in a row where another cell has two words or more | Passes. The row says what the ID is. |
+| An ID in any other place: "Needs R4 first", "R5 to R7" | A finding. |
+| A table cell that starts with "same", "ditto", "see above" or "as above" | A finding. |
+
+On a finding, the hook exits 2 with the findings and the rule on stderr, so the turn stays open
+and the agent sends the reply again with the words. The hook lists eight findings at most, and
+counts the rest.
+
+The test reads the shape of a token, so `S3` or `H1` can be a finding. For that reason the hook
+holds a turn once per set of findings, with the state files of the comment budget, in the folder
+`reply-row-ids/`. A Stop with the same findings lets the turn end. A state file that the hook
+cannot write lets the turn end with the reason on stderr. The hook has no config key. A project
+whose replies name such tokens often lists the hook in `harness.disable`.
 
 ## The credential name guard
 
