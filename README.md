@@ -90,6 +90,28 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.6.0
+
+This release has eight changes. Each default keeps the behavior of 0.5.3, except the two below
+the table.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| The word git in a substitution | No key. `workspace-guard` takes a command substitution as git only when it holds the word `git`. A substitution that holds `github` or `.github` is no git command. | [docs/hooks.md](docs/hooks.md) |
+| Git reads in a peer worktree | No key. `workspace-guard` lets `git rev-list`, `name-rev`, `count-objects`, `ls-remote` and a tag listing (`git tag`, `-l`, `--list`) run against a checkout of another session. A tag write stays refused. | [docs/hooks.md](docs/hooks.md) |
+| Star operators of inline Python | No key. `bash-read-guard` reads `*` and `**` of a quoted `python3 -c` program, and of a quoted heredoc body of `python3 -`, as operators and not as a glob. The program must parse. | [docs/hooks.md](docs/hooks.md) |
+| A retired hook script | No key. `ah install` keeps a no-op at the path of a hook script that it no longer holds and that a hook file still named. The lockfile table `retired` records it, and the release line after the next removes it. | [docs/install.md](docs/install.md) |
+| The check on a fresh clone | `ah check --no-git-config` skips the tests of `core.hooksPath` and `harness.globalHooks`, for CI. | [docs/install.md](docs/install.md) |
+| More config files in the comment budget | A pattern of `comments.overrides` or `comments.include` puts a TOML file, a Caddyfile or an ignore file such as `.gitignore` in the budget. | [docs/hooks.md](docs/hooks.md) |
+| History in a comment | `lint.historyPatterns`. `ah lint --changed` and `ah lint --refs` report a phrase such as "this used to be a map" or "added in 0.4.1" in a code comment as `history`. | [docs/install.md](docs/install.md) |
+| Board pictures and gradients | No key. `image`, `crop` and `screenshot` of `boards.py` take `link=True`, which writes a link to the file in place of its data. `gradient` takes the start corner `x1` and `y1`. | [docs/spec.md](docs/spec.md) |
+
+Two behaviors differ from 0.5.3:
+
+- `ah install` no longer removes a retired hook script at once. It leaves a no-op there.
+- `ah lint --changed` exits 1 on a history phrase in a new comment line. Set a name of
+  `lint.historyPatterns` to `""` to turn that pattern off.
+
 ## Changes in 0.5.3
 
 This release has one fix, and no config changes.
@@ -149,7 +171,7 @@ This release has thirteen changes. Each default keeps the behavior of 0.4.0.
 | A heredoc body that is text | No key. The glob scan of `bash-read-guard` skips the quoted body of `git commit -F -` anywhere in a command, and of a program that is no reader, shell or runner. The literal name scan still reads the body. | [docs/hooks.md](docs/hooks.md) |
 | A new worktree of a listed repository | No key. `workspace-guard` reads the missing folder `<main checkout>/.claude/worktrees/<name>` of a repository of `harness.workspace.repos` as that repository, so one command can add a worktree and run git in it. | [docs/hooks.md](docs/hooks.md) |
 | The skills of the `AGENTS.md` block | `harness.agentsSkills = "harness"` lists only the skills of the manifests. The default `all` also lists the project skills. | [docs/install.md](docs/install.md) |
-| A retired hook script | No key. `ah install` keeps a no-op at the path of a hook script that it no longer holds and that a hook file still named, and prints one warning line. A later release line removes the no-op. | [docs/install.md](docs/install.md) |
+| A removed hook script | No key. `ah install` prints one warning line when it removes a hook script that a running agent session still calls. | [docs/install.md](docs/install.md) |
 | The texts of a spec page | `specs.wordmark` and `specs.footer` replace the mark above the contents list and the footer note. | [docs/spec.md](docs/spec.md) |
 | More board pieces | No key. `boards.py` of `lw-spec-mockup` has `tabbar`, `link` and `tokens(sets=)`, and `embed_font` reads `.woff`, `.ttf` and `.otf` files too. | [docs/spec.md](docs/spec.md) |
 | A project board library | `specs.mockupLibrary` names a project folder that a board script imports from. | [docs/spec.md](docs/spec.md) |
@@ -157,7 +179,7 @@ This release has thirteen changes. Each default keeps the behavior of 0.4.0.
 | A landing that removes its worktree | `harness.land.removeWorktree = true` removes the clean branch worktree and the landed branch as the last step of a landing. | [docs/hooks.md](docs/hooks.md) |
 | The certificate bundle of a package | No key. `ah branch-audit` reads an ignored `cacert.pem` as `cache`. Every other `.pem` file stays a `credential`. | [docs/work.md](docs/work.md) |
 | Env keys from a command | `env.declarationsCommand` is a shell command that prints one key name per line. `ah env check` and `ah env where` take each name as a declared key. | [docs/env.md](docs/env.md) |
-| The comment budget of config files | A pattern of `comments.overrides` or `comments.include` puts a YAML file, a TOML file, a Dockerfile, a Caddyfile, an ignore file such as `.gitignore` or an env template in the budget. `comments.headBlock` caps the block that opens a file. | [docs/hooks.md](docs/hooks.md) |
+| The comment budget of config files | A pattern of `comments.overrides` or `comments.include` puts a YAML file, a Dockerfile or an env template in the budget. `comments.headBlock` caps the block that opens a file. | [docs/hooks.md](docs/hooks.md) |
 
 Six behaviors differ from 0.4.0:
 
@@ -180,7 +202,7 @@ Code comments stop pointing at specs. The spec points at the code.
 
 | Change | Keys | Details |
 |---|---|---|
-| `ah lint --changed` reports each spec reference in a comment or a Python docstring on the lines new since the base branch: row and decision IDs, spec sections, dates and "ported from". `ah lint --refs <path>` sweeps every line. A comment `lw-gap <ID>: <removal condition>` passes. Both runs also report history in a comment as `history`, such as "this used to be a map" or "added in 0.4.1". | `lint.commentPatterns`, `lint.historyPatterns`, `lint.commentExclude` | [docs/install.md](docs/install.md) |
+| `ah lint --changed` reports each spec reference in a comment or a Python docstring on the lines new since the base branch: row and decision IDs, spec sections, dates and "ported from". `ah lint --refs <path>` sweeps every line. A comment `lw-gap <ID>: <removal condition>` passes. | `lint.commentPatterns`, `lint.commentExclude` | [docs/install.md](docs/install.md) |
 | `ah lint` reads Python docstrings, through `ast`, and Python comments through `tokenize`. | none | [docs/install.md](docs/install.md) |
 | The comment budget caps a Python module docstring at `maxBlock` (12) lines, in a new file and an old one. | `comments.maxBlock` | [docs/hooks.md](docs/hooks.md) |
 | The rule `code-limits` no longer allows a spec row in a comment. The skills `lw-spec-write` and `lw-goal-spec` never ask for an ID in a code comment. | none | [rules/code-limits.md](rules/code-limits.md) |
