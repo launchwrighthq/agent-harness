@@ -15,8 +15,7 @@ from typing import Any
 # How much of the transcript's end `last_reply` reads when the payload carries no reply.
 TAIL_BYTES = 1024 * 1024
 
-# One capital and one to three digits: `R4`, `D8`, `N135`. Not a part of a version, a path or a
-# longer name.
+# One capital and one to three digits. Not a part of a version, a path or a longer name.
 ROW_ID = re.compile(r"(?<![\w./+#@$])[A-Z]\d{1,3}(?![\w/]|\.\d)")
 WORD = re.compile(r"[A-Za-z][A-Za-z'-]+")
 # Words that join two IDs and say nothing about a row.

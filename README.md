@@ -90,6 +90,14 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.6.1
+
+This release adds one hook, on by default. No command or key differs from 0.6.0.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Row IDs in a reply, checked | No key. The `reply-row-ids` hook reads the reply that ends a turn. It holds the turn once when a row ID such as `R4` has no words before it, or when a table cell says "same" or "see above". The agent then sends the reply again with the words. List the hook in `harness.disable` to turn it off. | [docs/hooks.md](docs/hooks.md) |
+
 ## Changes in 0.6.0
 
 This release has eight changes. Each default keeps the behavior of 0.5.3, except the two below
