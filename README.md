@@ -90,6 +90,23 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Unreleased changes
+
+A spec folder can sit in a nested git repository inside the project checkout, such as private
+notes at `private/specs`. A project whose spec folders are plain folders of its repository sees
+no change, except one new finding of `spec check`.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Spec commands in a nested repository | `specs.dirs`. `spec check`, `census`, `restate` and `repoint` run git in the repository that holds the spec file. Spec commits go to that repository, on its own branch, with no worktree. | [docs/spec.md](docs/spec.md) |
+| A spec folder with no folder on disk | `spec check` and `spec census` print `no spec folder on disk: <folder>` and do not fail. A public clone without the notes repository gets this line. | [docs/spec.md](docs/spec.md) |
+| An empty spec folder | `spec check` reports a spec folder on disk that holds no document. | [docs/spec.md](docs/spec.md) |
+| A refused archive move | `spec restate --archive` runs a dry run of `git mv` first. A refused move leaves the file as it was. | [docs/spec.md](docs/spec.md) |
+| A link in each new worktree | `ah worktree add` links the top folder of a nested spec repository into the worktree at the same path. | [docs/spec.md](docs/spec.md) |
+| Git in a listed nested repository | `harness.workspace.repos` can list a nested repository, such as `"private"`. `workspace-guard` then lets git run there, also through the link of a worktree. | [docs/hooks.md](docs/hooks.md) |
+| Renders and audits | `render-spec` renders a nested spec with the project config. `spec audit record` saves the commit of the nested repository, and a newer commit of the spec makes the audit stale. | [docs/spec.md](docs/spec.md) |
+| The comment budget | The comment budget and the spec-reference check of `ah lint` skip every spec folder. | [docs/hooks.md](docs/hooks.md) |
+
 ## Changes in 0.6.1
 
 This release adds one hook, on by default. No command or key differs from 0.6.0.

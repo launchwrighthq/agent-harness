@@ -107,6 +107,13 @@ references in source comments, memory files and migrations. The `spec` field of 
 `lab/<slug>/meta.json` is such a reference: `repoint` rewrites it, and `lw lab check` fails on a
 `spec` path that does not exist.
 
+A spec folder can sit in a nested git repository, such as `private/specs`. `restate --archive`
+runs git in that repository, and it checks the move before it rewrites the status. A refused move
+leaves the file as it was. `repoint` searches the project repository and each nested spec
+repository. Commit the move in the nested repository, on its own branch, and commit the repointed
+project files in the project. A spec folder with no folder on disk, as in a public clone, gets one
+line from `ah spec check` and `ah spec census`, and is no finding.
+
 A reference inside the archive is history. Repoint it to the new location of the same file, but do
 not change what it claims.
 

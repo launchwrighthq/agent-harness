@@ -470,6 +470,60 @@ def test_answers_each_state_and_config_case_of_the_group(name: str, project: Pat
     check(project, MORE_CASES, name)
 
 
+NESTED_WORK = [
+    "git -C nested status",
+    "git -C nested log --oneline -3",
+    "git -C nested add specs/a.md",
+    "git -C nested commit -m x",
+    "git -C nested mv specs/a.md specs/archive/a.md",
+    "cd nested && git status",
+]
+NESTED_REFUSED = [
+    "git -C nested stash",
+    "git -C nested add -A",
+    "git -C nested add .",
+    "git -C nested config user.name x",
+]
+
+
+def listed_nested(tmp_path: Path) -> tuple[Path, Path]:
+    """A project that lists its nested repository `nested`, and a worktree with a link to it."""
+    config = '[harness.workspace]\nrepos = ["../*", "nested"]\n'
+    root = hook_project.make_project(tmp_path / "project", config)
+    hook_project.git_init(root / "nested")
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(
+        ["git", "-C", str(root), *identity, "commit", "--quiet", "--allow-empty", "-m", "init"],
+        check=True,
+    )
+    tree = root / ".claude" / "worktrees" / "wt"
+    subprocess.run(["git", "-C", str(root), "worktree", "add", "--quiet", str(tree)], check=True)
+    (tree / "nested").symlink_to(root / "nested", target_is_directory=True)
+    return root, tree
+
+
+def test_trusts_a_listed_nested_repository_from_the_main_checkout_and_a_worktree(
+    tmp_path: Path,
+) -> None:
+    root, tree = listed_nested(tmp_path)
+    commands = NESTED_WORK + NESTED_REFUSED
+    expected = ["silent"] * len(NESTED_WORK) + ["deny"] * len(NESTED_REFUSED)
+
+    in_main = hook_project.verdicts(root, HOOK, commands)
+    in_tree = hook_project.verdicts(root, HOOK, commands, tree)
+
+    assert list(zip(commands, in_main, strict=True)) == list(zip(commands, expected, strict=True))
+    assert list(zip(commands, in_tree, strict=True)) == list(zip(commands, expected, strict=True))
+
+
+def test_refuses_git_in_a_nested_repository_that_the_config_does_not_list(
+    project: Path,
+) -> None:
+    got = hook_project.verdicts(project, HOOK, NESTED_WORK)
+
+    assert got == ["deny"] * len(NESTED_WORK)
+
+
 def test_checks_the_effective_directory_of_each_git_step(project: Path, outside: Path) -> None:
     refused = [
         f"cd {outside} && git log",

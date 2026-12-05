@@ -167,6 +167,7 @@ def _judge(
     in_origin: bool,
     last_message: str,
     reviews: dict[str, dict[str, Any] | None],
+    moved: frozenset[str] = frozenset(),
 ) -> Verdict:
     base = store.base_of(goal)
     stems: list[str] = list(goal["stems"])
@@ -176,15 +177,20 @@ def _judge(
         reason = f"Run /lw-spec-audit {' '.join(missing)}. This hook reads only a saved audit."
         return Verdict("no-audit", {}, {}, notes, reason)
     found: dict[str, dict[str, Any]] = {stem: audits[stem] or {} for stem in stems}
-    stale = [stem for stem in stems if store.head_of(found[stem]) != head]
+    stale = [stem for stem in stems if store.head_of(found[stem]) != head or stem in moved]
     if stale:
         notes = {
             stem: f"the audit read {store.base_of(found[stem])} "
             f"at {_short(store.head_of(found[stem]))}, "
-            f"{base} is {_short(head)}"
+            + (
+                f"{base} is {_short(head)}"
+                if store.head_of(found[stem]) != head
+                else "and the spec has a newer commit in its own repository"
+            )
             for stem in stale
         }
-        reason = f"{base} moved since the audit. Run /lw-spec-audit {' '.join(stale)} again."
+        what = f"{base} or a spec" if moved & set(stale) else base
+        reason = f"{what} moved since the audit. Run /lw-spec-audit {' '.join(stale)} again."
         return Verdict("stale-audit", {}, {}, notes, reason)
     unauthored = [stem for stem in stems if not store.auditor_is_valid(found[stem])]
     if unauthored:
@@ -232,6 +238,7 @@ def evaluate(
     last_message: str,
     running: int,
     reviews: dict[str, dict[str, Any] | None] | None = None,
+    moved: frozenset[str] = frozenset(),
 ) -> Verdict:
     """The verdict for one goal, from values the caller read. It writes nothing.
 
@@ -239,7 +246,7 @@ def evaluate(
     and come from the auditor before its rows mean anything. Codex reviews before a push or a
     blocked question. A holding verdict lets the turn end while agents still run.
     """
-    verdict = _judge(goal, audits, head, in_origin, last_message, reviews or {})
+    verdict = _judge(goal, audits, head, in_origin, last_message, reviews or {}, moved)
     if not verdict.holds or running <= 0:
         return verdict
     reason = f"{running} agents or background jobs still run. Their notifications wake the session."
@@ -337,9 +344,11 @@ def judge(
         message = (
             last_message if isinstance(last_message, str) else transcript.last_assistant_text()
         )
-    verdict = evaluate(goal, audits, head, in_origin, message, 0, reviews)
+    moved = frozenset(stem for stem, audit in audits.items() if audit and store.spec_moved(audit))
+    verdict = evaluate(goal, audits, head, in_origin, message, 0, reviews, moved)
     if verdict.holds:
-        verdict = evaluate(goal, audits, head, in_origin, message, transcript.running(), reviews)
+        running = transcript.running()
+        verdict = evaluate(goal, audits, head, in_origin, message, running, reviews, moved)
     return verdict, head
 
 

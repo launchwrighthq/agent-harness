@@ -8,7 +8,8 @@ reply opens nothing, and names the checkout that holds the page: the page folder
 git. The renderer is the engine beside this hook, so the payload never picks the code that runs.
 A render goes only into `CLAUDE_PROJECT_DIR` or one of its `.claude/worktrees/`. A failed render
 is reported, so a spec with no `Date:` or `Status:` line is named on the first write. The spec
-folders and the page folder come from `[specs]`.
+folders and the page folder come from `[specs]`. A spec folder can sit in a nested repository of
+the project, also through a link in a worktree: the project's config renders its files.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from agent_harness import HarnessError, config, reply  # noqa: E402
-from agent_harness.spec import layout, render  # noqa: E402
+from agent_harness.spec import layout, render, repos  # noqa: E402
 
 # A folder's own README describes the folder. It has no header block and is not a spec.
 NOT_A_SPEC = frozenset({"README.md"})
@@ -51,6 +52,33 @@ def repo_root_for(path: Path) -> Path | None:
         if folder.parent == folder:
             return None
         folder = folder.parent
+
+
+def spec_checkout(path: Path, project_root: Path) -> Path | None:
+    """The checkout of the project whose configured spec folder holds `path` as written. The
+    most specific checkout wins, so a worktree wins over the main checkout around it."""
+    for checkout in sorted(checkouts(project_root), key=lambda c: len(str(c)), reverse=True):
+        try:
+            rel = path.relative_to(checkout).as_posix()
+        except ValueError:
+            continue
+        try:
+            dirs = layout.for_root(checkout).dirs
+        except HarnessError:
+            continue
+        if any(rel.startswith(f"{folder}/") for folder in dirs):
+            return checkout
+    return None
+
+
+def root_for(path: Path, project_root: Path) -> Path | None:
+    """The checkout whose config renders `path`: the nearest one, else the project checkout
+    whose spec folder holds `path` in a nested repository."""
+    near = repo_root_for(path)
+    real = {os.path.realpath(c) for c in checkouts(project_root)}
+    if near is not None and os.path.realpath(near) in real:
+        return near
+    return spec_checkout(path, project_root) or near
 
 
 def read_head(path: Path) -> str:
@@ -121,7 +149,8 @@ def spec_source(payload: dict[str, Any]) -> Path | None:
     source = Path(os.path.abspath(raw))
     if not source.is_file():
         return None
-    root = repo_root_for(source)
+    project_root = trusted_project_root()
+    root = repo_root_for(source) if project_root is None else root_for(source, project_root)
     if root is None:
         return None
     posix = source.as_posix()
@@ -145,7 +174,7 @@ def render_line(root: Path, source: Path) -> str:
         return f"The spec did not render, so there is no page yet: {error}"
     page = render.dist_for(str(source), where)
     note = "".join(f"\n{line}" for line in render.warning_lines(warnings or [], boards))
-    if WORKTREES in str(root):
+    if WORKTREES in str(page):
         note += (
             "\nThis page exists in this worktree only. "
             "After a landing, give the link that land.sh prints."
@@ -167,12 +196,63 @@ def safe_render(project_root: Path, root: Path, source: Path) -> str | None:
     worktrees = str(project_root / ".claude" / "worktrees") + os.sep
     if real_root != project_root and not str(real_root).startswith(worktrees):
         return None
-    if not str(real_source).startswith(str(real_root) + os.sep):
+    if not str(real_source).startswith(str(real_root) + os.sep) and not linked_spec(
+        project_root, root, source, real_source
+    ):
         return None
     try:
         return render_line(real_root, real_source)
     except (OSError, HarnessError, UnicodeError) as error:
         return f"The spec renderer could not be run: {error}"
+
+
+def linked_spec(project_root: Path, root: Path, source: Path, real_source: Path) -> bool:
+    """Whether `source`, written under a spec folder of the checkout `root`, resolves into the
+    main checkout: a worktree reaches a nested spec repository of the main checkout by a link."""
+    main = Path(os.path.realpath(checkouts(project_root)[0]))
+    return (
+        Path(os.path.abspath(source)).is_relative_to(root)
+        and real_source.is_relative_to(main)
+        and spec_checkout(Path(os.path.abspath(source)), project_root) is not None
+    )
+
+
+def changed_names(cwd: Path, present: list[str]) -> list[str] | None:
+    """The porcelain entries of `git status` for `present` in `cwd`, or None on a failure."""
+    try:
+        listed = subprocess.run(
+            ["git", "status", "--porcelain", "-uall", "--ignored", "-z", "--", *present],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if listed.returncode != 0:
+        return None
+    return listed.stdout.split("\0")
+
+
+def changed_entries(root: Path, present: list[str]) -> list[str]:
+    """The `git status` entries of the spec folders, each from the repository that holds it,
+    with each path from `root`. A spec folder can sit in a nested repository."""
+    groups: dict[repos.Repo, list[str]] = {}
+    for folder in present:
+        try:
+            repo = repos.repo_of(root, folder)
+        except HarnessError:
+            continue
+        own = repo.own_path(folder)
+        if own is not None:
+            groups.setdefault(repo, []).append(own)
+    entries: list[str] = []
+    for repo, folders in groups.items():
+        for entry in changed_names(repo.cwd, folders) or []:
+            if len(entry) > 3:
+                entries.append(entry[:3] + repo.project_path(entry[3:]))
+    return entries
 
 
 def unrendered(root: Path, since: float | None) -> list[Path]:
@@ -186,21 +266,8 @@ def unrendered(root: Path, since: float | None) -> list[Path]:
     present = [folder for folder in where.dirs if (root / folder).is_dir()]
     if not present:
         return []
-    try:
-        listed = subprocess.run(
-            ["git", "status", "--porcelain", "-uall", "--ignored", "-z", "--", *present],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if listed.returncode != 0:
-        return []
     changed: list[Path] = []
-    for entry in listed.stdout.split("\0"):
+    for entry in changed_entries(root, present):
         # Porcelain v1 is two status letters, a space, then the path. A rename carries the old
         # path in a second record, which this skips by taking the name as written.
         name = entry[3:] if len(entry) > 3 else ""
@@ -269,7 +336,7 @@ def broken_links(project_root: Path, reply: str) -> list[str]:
             continue
 
         source = Path(render.source_for(page, where))
-        root = repo_root_for(source) if source.exists() else None
+        root = root_for(source, project_root) if source.exists() else None
         rendered: str | None = None
         if root is not None:
             rendered = safe_render(project_root, root, source)
@@ -310,8 +377,8 @@ def broken_links(project_root: Path, reply: str) -> list[str]:
 def stop(payload: dict[str, Any], project_root: Path) -> tuple[int, str | None]:
     """The exit code and the added context of the Stop pass."""
     cwd = Path(os.path.abspath(str(payload.get("cwd") or ".")))
-    # A made-up child, so `repo_root_for` tests `cwd` itself and not only its parents.
-    root = repo_root_for(cwd / "x")
+    # A made-up child, so `root_for` tests `cwd` itself and not only its parents.
+    root = root_for(cwd / "x", project_root)
     lines: list[str] = []
     for source in [] if root is None else unrendered(root, session_started(payload)):
         line = safe_render(project_root, root, source) if root is not None else None
@@ -336,7 +403,7 @@ def post_tool_use(payload: dict[str, Any], project_root: Path) -> str | None:
     source = spec_source(payload)
     if source is None:
         return None
-    root = repo_root_for(source)
+    root = root_for(source, project_root)
     if root is None:
         return None
     return safe_render(project_root, root, source)

@@ -13,6 +13,7 @@ page goes to the `out` folder (`dist`) of the spec folder, and any `archive/` is
 from __future__ import annotations
 
 import functools
+import os
 import re
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from agent_harness import HarnessError, config
-from agent_harness.spec import board
+from agent_harness.spec import board, repos
 from agent_harness.spec.layout import Domain, Layout
 
 TEMPLATE = Path(__file__).resolve().parent / "spec-template.html"
@@ -927,11 +928,14 @@ def placeholder_mode(cfg: config.Config) -> bool:
 
 
 def _tracked(dst: str, cwd: Path | None) -> bool:
-    """Whether git already tracks `dst`, which makes it a hand-written page."""
+    """Whether git already tracks `dst`, which makes it a hand-written page. git runs in the
+    nearest folder of `dst` that exists, so a page in a nested repository asks that one."""
+    full = Path(os.path.abspath((cwd or Path.cwd()) / dst))
+    folder = repos.nearest_folder(full.parent)
     try:
         done = subprocess.run(
-            ["git", "ls-files", "--error-unmatch", "--", dst],
-            cwd=cwd,
+            ["git", "ls-files", "--error-unmatch", "--", os.path.relpath(full, folder)],
+            cwd=folder,
             capture_output=True,
             check=False,
         )

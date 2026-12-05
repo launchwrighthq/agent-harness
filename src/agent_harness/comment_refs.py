@@ -112,6 +112,7 @@ def _settings(cfg: config.Config) -> tuple[Patterns, Patterns, list[str], list[s
     patterns = compile_patterns(cfg.get(PATTERNS_KEY))
     history = compile_patterns(cfg.get(HISTORY_KEY), HISTORY_KEY)
     exclude = list(cfg.get("harness.lint.commentExclude"))
+    exclude += [glob for glob in comments.spec_globs(cfg) if glob not in exclude]
     return patterns, history, exclude, list(cfg.get("harness.lint.allow"))
 
 

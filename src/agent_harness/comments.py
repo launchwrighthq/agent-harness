@@ -115,10 +115,25 @@ def module_docstring_lines(source: str) -> int:
     return 0
 
 
+def spec_globs(cfg: config.Config) -> list[str]:
+    """`<folder>/**` for each folder of `specs.dirs`. A spec folder holds prose and boards, and it
+    can sit outside `docs/`, such as in a nested repository of private notes."""
+    dirs = cfg.get("specs.dirs")
+    if not isinstance(dirs, list):
+        return []
+    return [f"{d.strip('/')}/**" for d in dirs if isinstance(d, str) and d.strip("/")]
+
+
 def budget_of(cfg: config.Config) -> dict[str, Any]:
-    """The budget of a project: `harness.comments`, each key on top of its default."""
+    """The budget of a project: `harness.comments`, each key on top of its default, and each
+    spec folder excluded."""
     value = cfg.get("harness.comments")
-    return dict(value) if isinstance(value, Mapping) else {}
+    if not isinstance(value, Mapping):
+        return {}
+    budget = dict(value)
+    exclude = list(budget.get("exclude", []))
+    budget["exclude"] = [*exclude, *(g for g in spec_globs(cfg) if g not in exclude)]
+    return budget
 
 
 @cache

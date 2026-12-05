@@ -16,6 +16,11 @@ disposable QA reports, rendered by the same renderer with the QA REPORT badge. A
 The audit and the reconcile commands leave the folder out. Keep the folder out of git when the
 reports are scratch notes.
 
+A spec folder can sit in a nested git repository inside the project, such as `private/specs`.
+Commit a spec there in that repository, on its own branch, with no worktree. A worktree reaches
+the folder through a link at the same path. A public clone without that repository has no such
+spec folder, and the spec tools say so.
+
 Start a new specification from `.claude/skills/lw-spec-write/skeleton.md` and keep its sections
 in order: numbered subsections, an Exclusions list, a Decisions table (`ID | Decision | Why |
 Rejected`), Risks, Open questions (`ID | Question | Default until answered`), an Amendments

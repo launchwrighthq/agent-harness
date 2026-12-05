@@ -82,7 +82,7 @@ guards with the defaults.
 | `land.removeWorktree` | `lw-land` | Default `false`. With `true`, a landing that succeeded removes its branch worktree and deletes the landed branch as its last step, then prints `continue in <base checkout>`. The worktree stays, with one line that says why, when it holds a changed or untracked file, or an ignored file that is neither under a folder name of `branches.rebuildable` nor a spec page. The main checkout always stays. A value other than `true` and `false` stops the landing at exit 5 before the merge. |
 | `workspace.worktreesOnly` | `workspace-guard` | Also refuse a git mutation in the main checkout. |
 | `workspace.gitConfigAllow` | `workspace-guard` | The keys `git -c` may set in an agent command. |
-| `workspace.repos` | `workspace-guard` | Default `["../*"]`, every sibling repository of the project at any depth. Other repositories where git may run, as paths relative to the main checkout of the project, such as `..`, `../client` or `../../*`. Every worktree reads an entry from the main checkout, so it gets the same answer. A pattern has `*`, `?` or `[` and matches the main checkout of a repository; `*` matches across `/`. A pattern does not match a repository that sits inside another checkout below its fixed part, such as a vendored clone. In a listed repository git may change the main checkout and every worktree, and that repository's own rules govern it. `[]` keeps git in the main checkout of the project and its worktrees. An absolute or `~/` entry still works, but it names one machine, so `ah install` and `ah check` print a warning line for it. |
+| `workspace.repos` | `workspace-guard` | Default `["../*"]`, every sibling repository of the project at any depth. Other repositories where git may run, as paths relative to the main checkout of the project, such as `..`, `../client` or `../../*`. Every worktree reads an entry from the main checkout, so it gets the same answer. A pattern has `*`, `?` or `[` and matches the main checkout of a repository; `*` matches across `/`. A pattern does not match a repository that sits inside another checkout below its fixed part, such as a vendored clone. In a listed repository git may change the main checkout and every worktree, and that repository's own rules govern it. A plain entry can name a nested repository inside the main checkout, such as `"private"` for a nested spec repository. Git there passes from the main checkout and through the link of a worktree, and `stash`, `add -A` and `config` stay refused. `[]` keeps git in the main checkout of the project and its worktrees. An absolute or `~/` entry still works, but it names one machine, so `ah install` and `ah check` print a warning line for it. |
 | `guardedFiles` | `deny-env-reads`, `bash-read-guard` | Names no tool call may carry. An entry is a pattern or `{ pattern, hint }`. |
 | `secretFiles` | `bash-read-guard` | More credential names. An entry is a pattern or `{ pattern, hint }`. |
 | `plainEnvFiles` | `deny-env-reads`, `bash-read-guard`, `ah install` | Default `[]`. Env file names that an agent may read, because the project says that they hold no secret. An entry is one exact file name, a string with no `*` and no `?`. A name that `guardedFiles` or `secretFiles` matches stays refused. See [The credential name guard](#the-credential-name-guard). |
@@ -262,7 +262,7 @@ keeps the renames of its edited files.
 | `comments.minLines` | `20` | A file with fewer lines is not measured. |
 | `comments.maxLineLength` | `0` | The longest comment line in characters, indent left out. `0` is no cap. |
 | `comments.headBlock` | `0` | The longest comment block that opens a file, after blank lines and a shebang. Above `0`, `maxBlock` and `longBlock` cap the other blocks only. `0` gives the opening block the cap of every block. |
-| `comments.include`, `comments.exclude` | TS, JS, Python and Terraform files; tests, `docs/`, `.claude/`, `dist/` and declarations out | The path patterns (`**`, `*`, `?`) of the files that the budget reads. |
+| `comments.include`, `comments.exclude` | TS, JS, Python and Terraform files; tests, `docs/`, `.claude/`, `dist/`, declarations and every folder of `specs.dirs` out | The path patterns (`**`, `*`, `?`) of the files that the budget reads. The budget adds `<folder>/**` for each spec folder to `exclude`, and the spec-reference check of `ah lint` adds it to `lint.commentExclude`. |
 | `comments.overrides` | `{}` | A path pattern and the caps that replace the ones above for the files it matches. The first pattern that matches wins. |
 
 An override sets only the caps: `maxBlock`, `longBlock`, `maxShare`, `shareFloor`, `minLines`,
@@ -648,7 +648,8 @@ Git reads configuration from more places, so the guard also refuses:
   `LC_*`, `TZ`, `NO_COLOR`, `TERM` and `GIT_TERMINAL_PROMPT`.
 - The git flags `--exec-path`, `--git-dir`, `--work-tree`, `--bare` and `--namespace`.
 - Git in a directory outside the repository of the project. The guard follows each `cd` and `-C`
-  to the effective directory of each git step. A nested repository or a submodule is refused.
+  to the effective directory of each git step. A nested repository or a submodule is refused,
+  unless a plain entry of `harness.workspace.repos` names that nested repository.
   One folder that does not exist yet passes: `<main checkout>/.claude/worktrees/<name>` of a
   repository of `harness.workspace.repos`. The guard judges git there as git in the main
   checkout of that repository, so `git -C ../client worktree add -b fix-a

@@ -116,6 +116,15 @@ def test_counts_the_block_after_a_shebang_as_the_opening_block_and_no_later_bloc
     assert comments.measure_text("x=1\n# a\n# b\n", "run.sh").inner == 2
 
 
+def test_skips_each_spec_folder_of_the_config_as_it_skips_docs() -> None:
+    values = {"specs": {"dirs": ["private/specs", "private/plans/"]}}
+    budget = comments.budget_of(config.Config(Path("."), values, None))
+    files = ["private/specs/assets/flow-boards.py", "private/plans/x.py", "private/tool.py"]
+
+    assert [p for p in files if comments.in_scope(p, budget)] == ["private/tool.py"]
+    assert [p for p in files if comments.in_scope(p, BUDGET)] == files
+
+
 def test_reads_a_config_file_only_when_an_include_or_override_pattern_names_it() -> None:
     files = [".github/workflows/build.yml", "deploy/Dockerfile", "deploy/Dockerfile.worker"]
     files += ["images/api.dockerfile", "compose.yaml", ".env.example", "apps/api/.env.ci.example"]

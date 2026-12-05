@@ -398,7 +398,8 @@ def test_refuses_to_set_an_undeclared_key_a_wrong_type_or_into_a_stray_file(
 
 
 PEM_KEY = (
-    "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nAAAAfirst\nBBBBsecond\n-----END OPENSSH PRIVATE KEY-----"
+    "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nAAAAfirst\nBBBBsecond\n"
+    "-----END OPENSSH PRIVATE KEY-----"
 )
 PEM_DECLARED = '[keys.DEPLOY_SSH_KEY]\nblock = "Deploy"\nsecret = true\n'
 

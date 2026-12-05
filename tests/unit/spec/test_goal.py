@@ -46,6 +46,20 @@ def test_holds_an_audit_of_an_older_base_commit(auditor: str) -> None:
     assert verdict.notes["a"] == f"the audit read trunk at {'b' * 9}, trunk is {'a' * 9}"
 
 
+def test_holds_an_audit_of_a_spec_with_a_newer_commit_in_its_own_repository(
+    auditor: str,
+) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"))}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, moved=frozenset({"a"}))
+
+    assert verdict.kind == "stale-audit"
+    assert verdict.notes["a"] == (
+        f"the audit read trunk at {'a' * 9}, and the spec has a newer commit in its own repository"
+    )
+    assert verdict.reason.startswith("trunk or a spec moved since the audit.")
+
+
 def test_holds_open_rows_and_names_them(auditor: str) -> None:
     open_row = {"id": "R2", "requirement": "r", "state": "partly"}
 

@@ -455,6 +455,46 @@ def test_refuses_a_linked_picture_outside_the_repository(tmp_path: Path) -> None
     )
 
 
+def test_links_a_picture_of_a_spec_folder_that_a_link_puts_outside_the_repository(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tree"
+    skill = project(root, '[specs]\ndirs = ["private/specs"]\n')
+    notes = tmp_path / "notes"
+    (notes / "specs").mkdir(parents=True)
+    (root / "private").symlink_to(notes, target_is_directory=True)
+    shot = art(root, "private/specs/assets/flow/shot.png")
+
+    done = python(
+        f"b = Board(10, 10); b.image({shot}, 0, 0, 4, 4, link=True); "
+        "print(b.save('private/specs/assets/flow/board.svg').read_text())",
+        skill,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert '<image href="shot.png" ' in done.stdout
+    assert (notes / "specs/assets/flow/board.svg").is_file()
+
+
+def test_finds_the_project_above_a_nested_notes_repository_in_the_script_template(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    project(root, "")
+    git(tmp_path, "init", "--quiet", str(root / "private"))
+    template = (SKILL / "boards.py").read_text(encoding="utf-8").split("\n")[3:9]
+    script = root / "private" / "specs" / "assets" / "flow-boards.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("\n".join(line[4:] for line in template) + "\nprint(ROOT)\n")
+
+    done = subprocess.run(
+        [sys.executable, "-B", str(script)], capture_output=True, text=True, check=False
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"{root}\n"
+
+
 def test_refuses_a_linked_picture_that_does_not_exist(tmp_path: Path) -> None:
     skill = project(tmp_path, "")
 

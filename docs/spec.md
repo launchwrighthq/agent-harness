@@ -57,22 +57,56 @@ folder, which `git status` lists only with `--ignored`. A QA folder has no archi
 there. `spec audit digest` and `spec audit record` refuse a named report, and `--open` and
 `--session` leave reports out. A project with no `qa` folder sees no change.
 
+### A spec folder in a nested repository
+
+A spec folder can sit in a git repository of its own inside the project checkout. An example is
+a private notes repository at `private/` that the project ignores:
+
+```toml
+[specs]
+dirs = ["private/specs", "private/plans"]
+
+[harness.workspace]
+repos = ["../*", "private"]
+```
+
+- Ignore the folder as `/private` in `.gitignore`, with no trailing slash. A worktree then
+  ignores its link at that path too.
+- `ah worktree add` links the top folder of the nested repository into the new worktree at the
+  same path. `<worktree>/private` then points to `<main checkout>/private`.
+- Each spec command runs git in the repository that holds the spec file. `spec check` and
+  `spec census` list the documents of each folder from its own repository.
+- `spec restate --archive` moves the file with git of that repository, and prints where to
+  commit the move. `spec repoint` searches the project repository and each nested spec
+  repository.
+- Spec commits go to the nested repository, on its own branch, with no worktree. Each worktree
+  reaches the same files through its link, so commit named files only.
+- `workspace-guard` lets git run in the nested repository when `harness.workspace.repos` lists
+  it. It refuses git in a nested repository that the list does not name.
+- `render-spec` renders a spec of the nested folder with the config of the project, from the
+  main checkout and from a worktree through its link.
+- `spec audit record` also saves the nested repository, the spec path in it and its commit. A
+  newer commit of the spec file in that repository makes the audit stale.
+- A public clone without the nested repository has no such spec folder. `spec check` and
+  `spec census` print `no spec folder on disk: private/specs` and do not fail.
+- The comment budget and the spec-reference check of `ah lint` skip every spec folder.
+
 ## Commands
 
 | Command | Behavior |
 |---|---|
 | `spec render [--strict] <file.md> [--out <dir>]` | Writes the page to the `out` folder of the source's spec folder, mirroring any `archive/` below it. `--out` names another folder, which must sit inside an `out` folder. It refuses a page that git tracks. It refuses an image whose file is missing, unless `specs.missingAssets` is `placeholder`. `--strict` refuses such an image in each mode, and a board problem (see [Pictures that a board links](#pictures-that-a-board-links)). |
 | `spec render [--strict] --all` | Renders every source of every spec folder and its archive. It follows `specs.missingAssets` and `--strict` like the render of one file. A `README.md` describes its folder, so it is no source, as in `census` and `check`. A refused source does not stop the rest: it prints one line that starts with the source and gives the reason, and the command then exits 1. |
-| `spec check` | Checks the tracked tree: a settled document outside the archive or an unsettled one inside it, a `superseded-by` path, every spec path in a file of `pointerFiles` outside an archive, and an asset that no document names and no board links. Exits 1 on a finding. |
-| `spec census [--json]` | Counts the tracked documents of each folder by status. Lists a name in an active folder and its archive, a settled status with no evidence, and a document with no status. |
+| `spec check` | Checks the tracked tree: a settled document outside the archive or an unsettled one inside it, a `superseded-by` path, every spec path in a file of `pointerFiles` outside an archive, and an asset that no document names and no board links. A spec folder on disk that holds no document is a finding too. Exits 1 on a finding. A spec folder with no folder on disk gets the line `no spec folder on disk: <folder>` and no finding. |
+| `spec census [--json]` | Counts the tracked documents of each folder by status. Lists a name in an active folder and its archive, a settled status with no evidence, and a document with no status. A spec folder with no folder on disk gets the line `no spec folder on disk: <folder>`, and `absent` in the JSON. |
 | `spec verify <old.html> <new.md>` | Renders the Markdown and lists each word of the old page that the new page lost. Exits 1 on a loss. |
 | `spec audit digest [<spec> ...] [--open] [--session [<id>]] [--base <branch>] [--json]` | Lists the requirement rows, the amendment candidates and the related branches of each spec, for a fresh reviewer. |
 | `spec audit record <spec> --rows <file> [--level <rung>] [--base <branch>] [--auditor <file>]` | Saves the reviewer's rows in the store and prints the table. It refuses an empty rows file, a row with empty evidence, and a Done means ID with no row. |
 | `spec audit table <spec>` | Prints a saved audit, and says when the base branch moved since. |
 | `spec codex run <spec>` and `spec codex task <spec> ...` | Run Codex as the second reviewer and save its verdict. |
 | `spec goal start\|status\|clear\|check` | Start, read or end a goal that the `goal-spec` Stop hook enforces. |
-| `spec restate <file> '<status>' [--archive]` | Rewrites the first `Status:` that starts in the first 4000 characters, up to the earliest closer. With `--archive` it refuses an unsettled status and a file in the archive, stages the new status, and moves the file into the archive folder with `git mv`. |
-| `spec repoint <old> <new> [<old> <new> ...] [--apply]` | Lists, or with `--apply` fixes, each tracked file that names an old path. |
+| `spec restate <file> '<status>' [--archive]` | Rewrites the first `Status:` that starts in the first 4000 characters, up to the earliest closer. With `--archive` it refuses an unsettled status and a file in the archive. It runs a dry run of `git mv` first, so a refused move leaves the file as it was. Then it stages the new status and moves the file into the archive folder with `git mv`, in the repository that holds the file. |
+| `spec repoint <old> <new> [<old> <new> ...] [--apply]` | Lists, or with `--apply` fixes, each tracked file that names an old path, in the project repository and in each nested repository of a spec folder. |
 | `work-status [--session <id>] [--since 12h] [--all] [--spec <path>] [--json]` | The digest of one Claude Code session. [work.md](work.md) has the design. |
 
 A spec argument is a path, a file name or a stem. A name resolves in each spec folder and its

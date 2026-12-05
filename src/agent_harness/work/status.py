@@ -917,8 +917,8 @@ def spec_info(
 def audit_state(stem: str, cwd: Path | None) -> tuple[str, list[str], list[str]]:
     """What the saved audit says is left of one spec: its state, open ids and blocked ids.
 
-    An audit of an older commit of its base branch reads `stale` whatever its rows say.
-    `load_audit` exits on an
+    An audit of an older commit of its base branch reads `stale` whatever its rows say, and so
+    does one of a spec with a newer commit in its own repository. `load_audit` exits on an
     unreadable file and on a directory outside every checkout, and one spec is not worth the
     whole digest, so the row carries the reason instead.
     """
@@ -929,7 +929,8 @@ def audit_state(stem: str, cwd: Path | None) -> tuple[str, list[str], list[str]]
     if audit is None:
         return NOT_AUDITED, [], []
     opened, blocked = store.open_ids(audit), store.blocked_ids(audit)
-    if store.head_of(audit) != store.branch_commit(store.base_of(audit), cwd):
+    base_moved = store.head_of(audit) != store.branch_commit(store.base_of(audit), cwd)
+    if base_moved or store.spec_moved(audit):
         return STALE, opened, blocked
     if opened or blocked:
         return f"{len(opened)} open, {len(blocked)} blocked", opened, blocked

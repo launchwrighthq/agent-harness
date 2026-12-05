@@ -80,6 +80,12 @@ build it.
   branch or a worktree first, as the git workflow rule says. Never push. The spec stays `draft`
   until the user accepts it: the commit is no approval.
 
+A spec folder can sit in a nested git repository inside the project, such as `private/specs`.
+Commit such a spec in that repository: `git -C private add <path>`, then `git -C private commit`.
+Use the branch of that repository, with no worktree. A worktree reaches the folder through a link
+at the same path, so stage named files only. A public clone without that repository has no such
+spec folder, and `ah spec check` prints `no spec folder on disk: <folder>`.
+
 ## 3. The header block
 
 ```

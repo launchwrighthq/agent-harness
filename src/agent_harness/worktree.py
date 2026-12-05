@@ -5,6 +5,10 @@ with the same name (`.claude/rules/lw/git-workflow.md`). `add` makes one from th
 from `--from <ref>`, records the agent session that made it, and prints its path. `remove`
 removes a clean worktree of this repository and keeps its branch. `claim` records this session as
 the owner of a worktree that has none. None takes a path, so none can reach another folder.
+
+A spec folder of the main checkout can sit in a nested repository that the project ignores. `add`
+links the top folder of that repository into the new worktree at the same path, so the worktree
+reads and writes the same notes.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ import subprocess
 from pathlib import Path
 
 from agent_harness import HarnessError, config
+from agent_harness.spec import layout, repos
 
 WORKTREES = Path(".claude") / "worktrees"
 # One folder name, which is also the branch name: no `/`, and no leading `.` or `-`.
@@ -68,7 +73,22 @@ def add(cwd: Path, name: str, ref: str | None) -> Path:
     _must(root, "worktree", "add", "--quiet", "-b", name, str(folder), start)
     if session := session_id():
         owner_file(folder).write_text(session + "\n", encoding="utf-8")
+    link_spec_repos(root, folder)
     return folder
+
+
+def link_spec_repos(root: Path, folder: Path) -> list[Path]:
+    """Link each nested repository of a spec folder of `root` into the worktree `folder`, at
+    the same path. A path that the worktree already holds stays as it is."""
+    made: list[Path] = []
+    for repo in repos.nested_repos(root, layout.from_config(config.load(root))):
+        link = folder / repo.prefix
+        if os.path.lexists(link):
+            continue
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(repo.cwd, target_is_directory=True)
+        made.append(link)
+    return made
 
 
 # The file in the private Git folder of a worktree that names the agent session that made it.

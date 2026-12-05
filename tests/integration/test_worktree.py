@@ -5,6 +5,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+
+import notes_repo
+
 PACKAGE = Path(__file__).resolve().parents[2]
 LAUNCHER = PACKAGE / "bin" / "ah"
 LAND = PACKAGE / "skills" / "lw-land" / "land.sh"
@@ -193,3 +197,29 @@ def test_claims_a_worktree_with_no_owner_and_refuses_one_of_another_session(
     assert refused.returncode != 0
     assert "belongs to the session session-b" in refused.stderr
     assert owner(repo / ".claude/worktrees/theirs") == "session-b"
+
+
+def test_links_the_nested_repository_of_a_spec_folder_into_a_new_worktree(
+    tmp_path: Path,
+) -> None:
+    root = notes_repo.make_project(tmp_path, {"specs/a.md": "# A\n"})
+
+    done = run_ah(root, "add", "notes")
+
+    tree = root / ".claude" / "worktrees" / "notes"
+    assert done.returncode == 0, done.stderr
+    assert (tree / "private").is_symlink()
+    assert (tree / "private").resolve() == root / "private"
+    assert (tree / "private" / "specs" / "a.md").read_text(encoding="utf-8") == "# A\n"
+    assert git(tree, "status", "--porcelain") == ""
+
+
+def test_adds_no_link_when_the_spec_folders_are_folders_of_the_project(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    (repo / "docs" / "specs").mkdir(parents=True)
+
+    done = run_ah(repo, "add", "plain")
+
+    tree = repo / ".claude" / "worktrees" / "plain"
+    assert done.returncode == 0, done.stderr
+    assert [path for path in tree.rglob("*") if path.is_symlink()] == []

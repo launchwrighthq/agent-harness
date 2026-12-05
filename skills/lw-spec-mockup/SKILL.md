@@ -1,6 +1,6 @@
 ---
 name: lw-spec-mockup
-description: Use when a spec or a plan needs a picture of a screen, a state, a dialog, a console page or a flow, when the user asks "where is the design", "draw it" or "show every state", and before you commit or change a board in docs/specs/assets. Draws generated SVG boards with one library. Not for the spec text, which is lw-spec-write.
+description: Use when a spec or a plan needs a picture of a screen, a state, a dialog, a console page or a flow, when the user asks "where is the design", "draw it" or "show every state", and before you commit or change a board in the assets folder of a spec folder. Draws generated SVG boards with one library. Not for the spec text, which is lw-spec-write.
 ---
 
 # Spec mockups
@@ -38,10 +38,14 @@ asked for a picture of the product as it will look, with its tokens, its copy an
 ## The format
 
 Generated SVG, drawn with one library: [boards.py](boards.py) beside this file. Each spec has
-one script, `docs/specs/assets/<date>-<topic>-boards.py`. It imports the library and writes into
-`docs/specs/assets/<date>-<topic>/`. Never edit a generated SVG by hand: change the script and run
-it again. When the library lacks a piece, add it to the project board library, so the next spec
-has it too.
+one script in the assets folder of its spec folder, `<spec folder>/assets/<date>-<topic>-boards.py`.
+It imports the library and writes into `<spec folder>/assets/<date>-<topic>/`. The spec folders
+come from `ah config get specs.dirs`, for example `docs/specs`. Never edit a generated SVG by
+hand: change the script and run it again. When the library lacks a piece, add it to the project
+board library, so the next spec has it too.
+
+A spec folder can sit in a nested repository, such as `private/specs`. Its boards then live in
+that repository, and you commit them there.
 
 ### The project board library
 
@@ -78,8 +82,9 @@ A spec script starts like this:
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / ".claude/skills/lw-spec-mockup"))
+SKILL = ".claude/skills/lw-spec-mockup"
+ROOT = next(p for p in Path(__file__).absolute().parents if (p / SKILL).is_dir())
+sys.path.insert(0, str(ROOT / SKILL))
 from boards import GUTTER, Board, render, tokens
 
 t = tokens("apps/console/src/styles/tokens.css", "light")
@@ -101,7 +106,7 @@ b.pin(f.x + f.left + 24, f.top + 30, 1)
 b.legend(
     GUTTER, 1100, [(1, "The empty state", "No widget until the product names one.", "R1")], 1440
 )
-b.save("docs/specs/assets/<date>-<topic>/desktop-empty.svg")
+b.save("<spec folder>/assets/<date>-<topic>/desktop-empty.svg")
 ```
 
 | Call | Draws |
@@ -130,8 +135,8 @@ that SVG again on each change. For a board with many pictures or large ones, pas
 `link=True`:
 
 ```python
-b.image("docs/specs/assets/<date>-<topic>/poster.png", x, y, 240, 320, link=True)
-b.save("docs/specs/assets/<date>-<topic>/phone-home.svg")  # href="poster.png"
+b.image("<spec folder>/assets/<date>-<topic>/poster.png", x, y, 240, 320, link=True)
+b.save("<spec folder>/assets/<date>-<topic>/phone-home.svg")  # href="poster.png"
 ```
 
 - The SVG holds the path from its own folder to the picture, with `/` and percent escapes.
@@ -140,8 +145,9 @@ b.save("docs/specs/assets/<date>-<topic>/phone-home.svg")  # href="poster.png"
 - Keep a linked picture under `assets/` of the spec folder and commit it. The spec page
   inlines only a file under `assets/`, and `ah spec render` warns about each other link.
 - A picture that does not exist raises `FileNotFoundError`. A picture outside the
-  repository raises `ValueError`, and so does a path that `node_module` finds in the main
-  checkout. Embed such a picture.
+  repository and its spec folders raises `ValueError`, and so does a path that `node_module`
+  finds in the main checkout. Embed such a picture. A spec folder that a worktree reaches
+  through a link counts as a spec folder.
 - `render` shows a linked picture, because Chrome opens the SVG file and loads the path
   beside it. An SVG that a page shows through `<img>` loads no linked file: only the spec
   page, which inlines it, shows the picture there.
@@ -178,9 +184,9 @@ b.save("docs/specs/assets/<date>-<topic>/phone-home.svg")  # href="poster.png"
 ### Names
 
 ```
-docs/specs/assets/<YYYY-MM-DD>-<topic>-boards.py
-docs/specs/assets/<YYYY-MM-DD>-<topic>/<surface>-<state>.svg
-docs/specs/assets/<YYYY-MM-DD>-<topic>/today-<surface>-<state>.png
+<spec folder>/assets/<YYYY-MM-DD>-<topic>-boards.py
+<spec folder>/assets/<YYYY-MM-DD>-<topic>/<surface>-<state>.svg
+<spec folder>/assets/<YYYY-MM-DD>-<topic>/today-<surface>-<state>.png
 ```
 
 The spec names the basename of every file it holds in `assets/`. `ah spec check` fails on an

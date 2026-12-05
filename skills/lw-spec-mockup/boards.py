@@ -3,12 +3,12 @@
 A spec's board script imports this module, builds one `Board` per picture and saves SVG:
     import sys
     from pathlib import Path
-    ROOT = Path(__file__).resolve().parents[3]          # docs/specs/assets/<file>.py
-    sys.path.insert(0, str(ROOT / ".claude/skills/lw-spec-mockup"))
+    SKILL = ".claude/skills/lw-spec-mockup"  # the project above a nested notes repository too
+    ROOT = next(p for p in Path(__file__).absolute().parents if (p / SKILL).is_dir())
+    sys.path.insert(0, str(ROOT / SKILL))
     from boards import Board, tokens, render
 
-Colours come from the token files at run time. The skill adapter names them, the icon source and
-the token name of each role in `ROLES`.
+Colours come from the token files that the skill adapter names, with the icons and `ROLES`.
 """
 
 from __future__ import annotations
@@ -98,15 +98,29 @@ def _path(path: str | Path) -> Path:
 
 
 CONFIG_FILE = ".agents/harness.toml"
+DEFAULT_SPEC_DIRS = ["docs/specs"]
+
+
+def _specs(root: Path) -> dict:
+    """The `[specs]` table of the harness config of `root`, empty without one."""
+    file = root / CONFIG_FILE
+    if not file.is_file():
+        return {}
+    specs = tomllib.loads(file.read_text(encoding="utf-8")).get("specs", {})
+    return specs if isinstance(specs, dict) else {}
+
+
+def spec_dirs(root: Path = ROOT) -> list[Path]:
+    """Each folder of `specs.dirs`, resolved. A spec folder can be a link into a nested
+    repository, such as private notes that a worktree reaches through a link."""
+    dirs = _specs(root).get("dirs", DEFAULT_SPEC_DIRS)
+    return [(root / d).resolve() for d in dirs if isinstance(d, str) and d]
 
 
 def library_dir(root: Path = ROOT) -> Path | None:
     """The folder that `specs.mockupLibrary` names, or None when the key is empty or absent."""
     file = root / CONFIG_FILE
-    if not file.is_file():
-        return None
-    specs = tomllib.loads(file.read_text(encoding="utf-8")).get("specs", {})
-    value = specs.get("mockupLibrary", "") if isinstance(specs, dict) else ""
+    value = _specs(root).get("mockupLibrary", "")
     if value == "":
         return None
     if not isinstance(value, str) or Path(value).is_absolute() or ".." in Path(value).parts:
@@ -477,12 +491,15 @@ class Board:
 
     def _link(self, p: Path) -> str:
         """The stand-in href of a picture that the board links. The picture must be a file of the
-        repository, because a path out of it works on one machine only."""
+        repository or of a spec folder, because a path out of them works on one machine only."""
         with p.open("rb"):
             pass
         file = p.resolve()
-        if not file.is_relative_to(ROOT):
-            raise ValueError(f"{file} is outside the repository {ROOT}: a board links no such file")
+        if not any(file.is_relative_to(base) for base in (ROOT.resolve(), *spec_dirs())):
+            raise ValueError(
+                f"{file} is outside the repository {ROOT} and its spec folders: "
+                "a board links no such file"
+            )
         self._links.append(file)
         return f"\x00{len(self._links) - 1}\x00"
 

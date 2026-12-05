@@ -112,8 +112,10 @@ Open with the three lines of `.claude/rules/lw/operator-report.md`, then print t
 ah spec audit table <spec>
 ```
 
-The table says "<base> has moved since: re-audit." when the base branch moved after the audit. It
-ends with the `Status:` line that the audit supports. Print it as a suggestion. This skill never
+The table says "<base> has moved since: re-audit." when the base branch moved after the audit. A
+spec can sit in a nested git repository, such as `private/specs`. Then `record` also saves the
+commit of that repository. A newer commit of the spec in that repository makes the audit stale, and
+the table says so. The table ends with the `Status:` line that the audit supports. Print it as a suggestion. This skill never
 edits a `Status:` line, and never settles a spec with an open row.
 
 ## 5. Second review by Codex

@@ -7,7 +7,8 @@ reference and stays in its active folder when it is settled. A `qa` folder has n
 `pointers`: a spec path in a file of `[specs] pointerFiles` that does not exist.
 `assets`: a file in `<folder>/assets/` whose name no document of the folder holds and no board
 of the folder links. A pointer inside an archive is history, and a path with a placeholder is a
-pattern, so neither counts. A pointer to a rendered page resolves when its source exists.
+pattern, so neither counts. A pointer to a rendered page resolves when its source exists. A
+spec folder on disk with no document is always a finding. A folder that is not on disk is none.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from agent_harness import HarnessError, config
-from agent_harness.spec import board, store, tree
+from agent_harness.spec import board, repos, store, tree
 from agent_harness.spec import layout as layouts
 from agent_harness.spec.layout import ASSETS, Layout
 
@@ -110,7 +111,7 @@ def in_history(name: str, layout: Layout) -> bool:
 def pointer_findings(root: Path, layout: Layout, files: list[str]) -> list[str]:
     pattern = pointer_re(layout)
     found: list[str] = []
-    for name in tree.tracked(root, files):
+    for name in tree.tracked_everywhere(root, layout, files):
         if in_history(name, layout):
             continue
         for match in pattern.finditer(tree.read(root, name)):
@@ -129,7 +130,8 @@ def asset_findings(root: Path, layout: Layout) -> list[str]:
         assets = f"{folder}/{ASSETS}/"
         # A file under a more specific folder of the layout belongs to that folder.
         inner = layout.inner(folder)
-        names = [n for n in tree.tracked(root, [folder]) if not (inner and n.startswith(inner))]
+        listed = tree.tracked_in(root, [folder])
+        names = [n for n in listed if not (inner and n.startswith(inner))]
         text = "\n".join(
             tree.read(root, name)
             for name in names
@@ -157,6 +159,21 @@ def strings(cfg: config.Config, key: str) -> list[str]:
     return list(value)
 
 
+def empty_findings(root: Path, layout: Layout, docs: Docs) -> list[str]:
+    """A spec folder on disk that holds no document, in itself or in its archive."""
+    return [
+        f"{folder}: a spec folder with no document"
+        for folder in layout.dirs
+        if (root / folder).is_dir()
+        and not docs.get(folder)
+        and not docs.get(f"{folder}/{layout.archive}")
+    ]
+
+
+def absent_lines(root: Path, layout: Layout) -> list[str]:
+    return [f"no spec folder on disk: {folder}" for folder in repos.absent_dirs(root, layout)]
+
+
 def findings(root: Path, cfg: config.Config) -> tuple[list[str], int]:
     """Every finding of the checks that `[specs] checks` names, and the number of documents."""
     layout = layouts.from_config(cfg)
@@ -171,15 +188,19 @@ def findings(root: Path, cfg: config.Config) -> tuple[list[str], int]:
         "pointers": lambda: pointer_findings(root, layout, strings(cfg, "specs.pointerFiles")),
         "assets": lambda: asset_findings(root, layout),
     }
-    found = [line for check in CHECKS if check in chosen for line in runs[check]()]
+    found = empty_findings(root, layout, docs)
+    found += [line for check in CHECKS if check in chosen for line in runs[check]()]
     return found, sum(len(names) for names in docs.values())
 
 
 def main(argv: list[str]) -> int:
     doc = (__doc__ or "").splitlines()[0]
     argparse.ArgumentParser(prog="ah spec check", description=doc).parse_args(argv)
-    root = config.find_root()
-    found, count = findings(root, config.load(root))
+    root = repos.project_root()
+    cfg = config.load(root)
+    for line in absent_lines(root, layouts.from_config(cfg)):
+        print(line)
+    found, count = findings(root, cfg)
     for line in found:
         print(line)
     if found:

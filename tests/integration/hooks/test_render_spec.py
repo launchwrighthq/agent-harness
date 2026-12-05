@@ -223,3 +223,81 @@ def test_skips_every_render_without_a_trusted_project_root(root: Path) -> None:
     assert done.returncode == 0
     assert done.stdout == ""
     assert not (root / "docs/specs/dist/2026-01-01-x.html").exists()
+
+
+NOTES_CONFIG = '[specs]\ndirs = ["docs/specs", "private/specs"]\n'
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+def notes(root: Path) -> Path:
+    """A nested notes repository at `private/` that holds a spec folder of the project."""
+    write(root, ".agents/harness.toml", NOTES_CONFIG)
+    write(root, ".gitignore", "/private\n/.claude/worktrees/\n")
+    git(root, "add", ".agents", ".gitignore")
+    git(root, "commit", "--quiet", "-m", "init")
+    private = root / "private"
+    private.mkdir()
+    git(private, "init", "--quiet")
+    return private
+
+
+def post(root: Path, source: Path) -> subprocess.CompletedProcess[str]:
+    return hook(root, {"hook_event_name": "PostToolUse", "tool_input": {"file_path": str(source)}})
+
+
+def test_renders_a_spec_of_a_nested_repository_with_the_project_config(
+    root: Path, notes: Path
+) -> None:
+    source = write(notes, "specs/2026-01-01-n.md", SPEC)
+
+    done = post(root, source)
+
+    assert f"file://{root}/private/specs/dist/2026-01-01-n.html" in done.stdout
+    assert (notes / "specs/dist/2026-01-01-n.html").is_file()
+
+
+def test_renders_a_nested_spec_that_a_worktree_reaches_through_its_link(
+    root: Path, notes: Path
+) -> None:
+    tree = root / ".claude" / "worktrees" / "wt"
+    git(root, "worktree", "add", "--quiet", "-b", "wt", str(tree))
+    (tree / "private").symlink_to(notes, target_is_directory=True)
+    source = write(tree, "private/specs/2026-01-01-w.md", SPEC)
+
+    done = post(root, source)
+
+    assert "Rendered the spec" in done.stdout
+    assert "worktree only" not in done.stdout
+    assert (notes / "specs/dist/2026-01-01-w.html").is_file()
+
+
+def test_renders_a_changed_spec_of_a_nested_repository_at_the_end_of_the_turn(
+    root: Path, notes: Path
+) -> None:
+    write(notes, "specs/2026-01-01-s.md", SPEC)
+
+    done = stop(root, "done")
+
+    assert done.returncode == 0, done.stderr
+    assert "Rendered the spec" in done.stdout
+    assert (notes / "specs/dist/2026-01-01-s.html").is_file()
+
+
+def test_leaves_a_file_of_an_unconfigured_nested_repository_unrendered(root: Path) -> None:
+    other = root / "vendor" / "lib"
+    other.mkdir(parents=True)
+    git(other, "init", "--quiet")
+    source = write(other, "docs/specs/a.md", SPEC)
+
+    done = post(root, source)
+
+    assert done.stdout == ""
+    assert not (other / "docs/specs/dist/a.html").exists()

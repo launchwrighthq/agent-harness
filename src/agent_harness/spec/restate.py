@@ -5,20 +5,21 @@
 Only the first `Status:` token that starts in the first 4000 characters changes, the window of
 every status reader. On an HTML page the value ends at the earliest closing mark, which stays.
 
-`--archive` takes a settled status only. It refuses a file already in the archive, and a QA
-report, which is never archived. It stages the new status before `git mv`, because `git mv`
-carries the index copy to the new path. Then it prints the `ah spec repoint` command for the
-old path.
+`--archive` takes a settled status only, and refuses a file in the archive and a QA report. git
+runs in the repository of the file, which can be a nested one. A dry run of `git mv` comes first,
+so a refused move leaves the file as it was. The status is staged before `git mv`, which carries
+the index copy. Then it prints the `ah spec repoint` command for the old path.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 from pathlib import Path
 
-from agent_harness import HarnessError, config
-from agent_harness.spec import layout, store
+from agent_harness import HarnessError
+from agent_harness.spec import layout, repos, store
 
 # What the status sits inside on a hand-written HTML page. The earliest one after the token ends
 # the value, and the rest of the line is markup to keep.
@@ -93,10 +94,49 @@ def refuse_qa_report(path: Path, root: Path, where: layout.Layout) -> None:
         )
 
 
-def git_write(args: list[str]) -> None:
-    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+def git_write(folder: Path, args: list[str]) -> None:
+    """Run git in `folder`, so it acts in the repository that holds the spec."""
+    done = subprocess.run(
+        ["git", "-C", str(folder), *args], capture_output=True, text=True, check=False
+    )
     if done.returncode != 0:
-        raise HarnessError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
+        raise HarnessError(f"git {' '.join(args)} failed in {folder}: {done.stderr.strip()}")
+
+
+def check_move(path: Path, archive: str) -> None:
+    """Refuse a move that `git mv` would refuse, before the status changes.
+
+    A dry run needs the archive folder, so a folder this check made goes again on a refusal.
+    """
+    folder = path.parent / archive
+    made = not folder.exists()
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        git_write(path.parent, ["mv", "--dry-run", path.name, f"{archive}/{path.name}"])
+    except HarnessError:
+        if made and not any(folder.iterdir()):
+            folder.rmdir()
+        raise
+
+
+def project_path(root: Path, path: Path) -> str:
+    """`path` from the project root. A link into a nested repository keeps its project path."""
+    for base, full in ((root, Path(os.path.abspath(path))), (root.resolve(), path.resolve())):
+        if full.is_relative_to(base):
+            return full.relative_to(base).as_posix()
+    return path.resolve().as_posix()
+
+
+def archive_spec(root: Path, path: Path, archive: str) -> None:
+    git_write(path.parent, ["add", "--", path.name])
+    git_write(path.parent, ["mv", path.name, f"{archive}/{path.name}"])
+    old = project_path(root, path)
+    new = project_path(root, path.parent / archive / path.name)
+    print(f"archived {new}")
+    top = repos.toplevel(path.parent)
+    if top is not None and not root.resolve().is_relative_to(top):
+        print(f"The spec sits in the repository {top}: commit the move there.")
+    print(f"Repoint its references: ah spec repoint {old} {new} --apply")
 
 
 def main(argv: list[str]) -> int:
@@ -107,7 +147,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--archive", action="store_true", help="git mv the file into archive/")
     args = parser.parse_args(argv)
     path = Path(args.file)
-    root = config.find_root()
+    root = repos.project_root()
     where = layout.for_root(root)
     archive = where.archive
     if args.archive:
@@ -118,18 +158,14 @@ def main(argv: list[str]) -> int:
     except OSError as error:
         raise HarnessError(f"{path}: {error.strerror or error}") from error
     try:
-        path.write_text(restate_text(text, args.status), encoding="utf-8")
+        restated = restate_text(text, args.status)
     except HarnessError as error:
         raise HarnessError(f"{path}: {error}") from error
+    if args.archive:
+        check_move(path, archive)
+    path.write_text(restated, encoding="utf-8")
     if not args.archive:
         print(f"restated {path}")
         return 0
-    dest = path.parent / archive / path.name
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    git_write(["add", "--", str(path)])
-    git_write(["mv", str(path), str(dest)])
-    old = path.resolve().relative_to(root.resolve()).as_posix()
-    new = dest.resolve().relative_to(root.resolve()).as_posix()
-    print(f"archived {new}")
-    print(f"Repoint its references: ah spec repoint {old} {new} --apply")
+    archive_spec(root, path, archive)
     return 0

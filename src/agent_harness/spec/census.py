@@ -4,8 +4,9 @@
 
 Besides the counts it lists three findings that no layout check fails on: a name in an active
 folder and in its archive (a merge can restore a settled document, and the archived copy can be
-the newer one), a settled status that names no evidence, and a document with no status. The
-census judges nothing, so it exits 0.
+the newer one), a settled status that names no evidence, and a document with no status. A spec
+folder with no folder on disk, as in a clone without a nested notes repository, gets one line.
+The census judges nothing, so it exits 0.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from typing import Any
 
 from agent_harness import config
 from agent_harness.spec import layout as layouts
-from agent_harness.spec import render, store, tree
+from agent_harness.spec import render, repos, store, tree
 from agent_harness.spec.layout import Layout
 
 NONE = "none"
@@ -39,8 +40,8 @@ def duplicates(layout: Layout, docs: dict[str, list[str]]) -> list[list[str]]:
     found: list[list[str]] = []
     for folder in layout.settling():
         archive = f"{folder}/{layout.archive}"
-        archived = {name.rsplit("/", 1)[-1]: name for name in docs[archive]}
-        for name in docs[folder]:
+        archived = {name.rsplit("/", 1)[-1]: name for name in docs.get(archive, [])}
+        for name in docs.get(folder, []):
             twin = archived.get(name.rsplit("/", 1)[-1])
             if twin:
                 found.append([name, twin])
@@ -48,7 +49,9 @@ def duplicates(layout: Layout, docs: dict[str, list[str]]) -> list[list[str]]:
 
 
 def take(root: Path, layout: Layout) -> dict[str, Any]:
-    docs = tree.documents(root, layout)
+    absent = repos.absent_dirs(root, layout)
+    gone = {*absent, *(f"{folder}/{layout.archive}" for folder in absent)}
+    docs = {k: v for k, v in tree.documents(root, layout).items() if k not in gone}
     folders: dict[str, dict[str, int]] = {}
     bare: list[str] = []
     missing: list[str] = []
@@ -70,6 +73,7 @@ def take(root: Path, layout: Layout) -> dict[str, Any]:
         "bare": bare,
         "missing": missing,
         "statuses": statuses,
+        "absent": absent,
     }
 
 
@@ -79,6 +83,7 @@ def render_census(found: dict[str, Any]) -> str:
         total = sum(counts.values())
         listed = ", ".join(f"{status} {n}" for status, n in counts.items())
         lines.append(f"{folder}: {total} documents" + (f": {listed}" if listed else ""))
+    lines += [f"no spec folder on disk: {folder}" for folder in found["absent"]]
     notes = [
         *(f"In an active folder and its archive: {a}, {b}" for a, b in found["duplicates"]),
         *(
@@ -95,7 +100,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="ah spec census", description=doc)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    root = config.find_root()
+    root = repos.project_root()
     found = take(root, layouts.from_config(config.load(root)))
     print(json.dumps(found, indent=2) if args.json else render_census(found))
     return 0

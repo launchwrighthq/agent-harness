@@ -93,6 +93,42 @@ def stem_of(spec: str | Path) -> str:
     return Path(spec).stem
 
 
+def spec_repo(spec: Path, cwd: Path | None = None) -> Path | None:
+    """The top folder of the nested repository that holds `spec`, or None when the repository
+    of `cwd` holds it."""
+    common = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    theirs, ours = git(common, spec.parent), git(common, cwd)
+    if theirs is None or ours is None or Path(theirs).resolve() == Path(ours).resolve():
+        return None
+    top = git(["rev-parse", "--show-toplevel"], spec.parent)
+    return Path(top).resolve() if top else None
+
+
+def spec_pin(spec: Path, cwd: Path | None = None) -> dict[str, str]:
+    """What an audit records of a spec in a nested repository: that repository, the spec path
+    in it and its commit. Empty for a spec of the project repository, whose base commit pins it."""
+    top = spec_repo(spec, cwd)
+    head = git(["rev-parse", "HEAD"], top) if top else None
+    if top is None or head is None:
+        return {}
+    path = spec.resolve().relative_to(top).as_posix()
+    return {"spec_repo": str(top), "spec_path": path, "spec_commit": head}
+
+
+def spec_moved(record: dict[str, Any]) -> bool:
+    """Whether a commit of the spec's own repository changed the spec after the record.
+
+    A record of a spec in the project repository, and a record saved before this field, has no
+    such commit. A repository that is gone, as in a clone without the notes, tells nothing.
+    """
+    repo, path, commit = (record.get(k) for k in ("spec_repo", "spec_path", "spec_commit"))
+    if not (repo and path and commit) or not Path(str(repo)).is_dir():
+        return False
+    newer = git(["rev-list", "-1", f"{commit}..HEAD", "--", str(path)], Path(str(repo)))
+    # None: the recorded commit no longer resolves, so the history of the spec moved.
+    return newer is None or bool(newer)
+
+
 # The settled statuses of `.claude/rules/lw/spec-format.md`.
 SETTLED = ("implemented", "superseded-by", "abandoned", "answered")
 # The window and the spelling a status is read with. Older specs bold it.

@@ -784,6 +784,7 @@ def record(args: argparse.Namespace) -> int:
         "session": session,
         "auditor": str(auditor) if auditor else None,
         "level": args.level,
+        **store.spec_pin(spec),
     }
     try:
         audit["rows"] = load_rows(Path(args.rows))
@@ -818,6 +819,8 @@ def render_table(audit: dict[str, Any]) -> str:
     audited = f"Audited {base} {sha} at {local_clock(audit.get('audited_at'))}."
     if store.branch_commit(base) != store.head_of(audit):
         audited += f" {base} has moved since: re-audit."
+    elif store.spec_moved(audit):
+        audited += " The spec has a newer commit in its own repository: re-audit."
 
     ordered = [
         *((row, row.get("evidence")) for row in opened),
