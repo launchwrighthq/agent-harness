@@ -90,7 +90,7 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
-## Unreleased changes
+## Changes in 0.7.0
 
 A spec folder can sit in a nested git repository inside the project checkout, such as private
 notes at `private/specs`. A project whose spec folders are plain folders of its repository sees
