@@ -123,7 +123,8 @@ b.save("<spec folder>/assets/<date>-<topic>/desktop-empty.svg")
 | `gradient(stops, x2, y2, radial, x1=, y1=)` | A gradient fill from the start `x1`, `y1` (the top left corner, `0, 0`) to the end `x2`, `y2`. `x1=1, y1=1, x2=0, y2=0` starts at the bottom right corner. A radial fill ignores the four. Gives `url(#id)` for a `fill` |
 | `clip(x, y, w, h, r)`, `clip_end()` | Paint only inside a box, such as a list under a header |
 | `text(..., max_w=)`, `wrap`, `ellipsis` | Text that ends in `...` past its width, and lines wrapped to a width |
-| `image(path, ..., link=)`, `embed_font(family, path)` | Real art and a brand face from the repository. The art goes into the SVG in base64, or as a link with `link=True` (see below). The font file (`.woff2`, `.woff`, `.ttf` or `.otf`) goes into the SVG as an `@font-face`, so text renders the same on each machine. Pass the family it gives as `font=` |
+| `image(path, ..., link=, align=)`, `embed_font(family, path)` | Real art and a brand face from the repository. The art goes into the SVG in base64, or as a link with `link=True` (see below). `align="top"` keeps the top of a cropped picture (`center` is the default, and `fit="meet"` ignores it). The font file (`.woff2`, `.woff`, `.ttf` or `.otf`) goes into the SVG as an `@font-face`, so text renders the same on each machine. Pass the family it gives as `font=` |
+| `blurred(path, x, y, w, h, blur, scale=1.0, link=)` | A picture blurred in a box, such as the backdrop behind a sheet. `blur` is the `stdDeviation` of the Gaussian blur in board pixels. `scale` grows the picture about the box centre, and the box clips it. Each `blur` value gets one filter |
 | `pin`, `legend`, `caption`, `column_head`, `row_label`, `title` | The notes. A legend note longer than two lines raises |
 | `render(svg, png, w, h)` | The headless Chrome screenshot for the check below |
 
@@ -151,6 +152,17 @@ b.save("<spec folder>/assets/<date>-<topic>/phone-home.svg")  # href="poster.png
 - `render` shows a linked picture, because Chrome opens the SVG file and loads the path
   beside it. An SVG that a page shows through `<img>` loads no linked file: only the spec
   page, which inlines it, shows the picture there.
+
+`image`, `crop` and `blurred` also take the picture as bytes, such as a capture that the script
+makes. The signature of the bytes gives the type: PNG, JPEG, WebP, GIF or SVG. Other bytes raise
+`ValueError` with the first bytes in hex. `crop` reads PNG only. Without `link`, the bytes go
+into the SVG in base64. With `link=True`, `save` writes the bytes once to `<sha256>.<ext>` in the
+folder of the SVG and links that file. Two calls with the same bytes share one file.
+
+```python
+b.image(capture_bytes, x, y, 390, 844, link=True, align="top")
+b.save("<spec folder>/assets/<date>-<topic>/phone-home.svg")  # href="<sha256>.png"
+```
 
 ### Fidelity
 

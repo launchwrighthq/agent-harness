@@ -14,6 +14,7 @@ Colours come from the token files that the skill adapter names, with the icons a
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -50,6 +51,36 @@ FONT_FORMATS = {"woff2": "woff2", "woff": "woff", "ttf": "truetype", "otf": "ope
 
 # The href of a linked picture in a part, until `Board.svg` knows the folder of the board.
 LINK_RE = re.compile("\x00(\\d+)\x00")
+
+SVG_START_RE = re.compile(rb"\s*(<\?xml.*?\?>\s*)?(<!--.*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg\b", re.S)
+
+# The picture formats that a board reads from bytes: the extension, the MIME type and a test of
+# the first bytes.
+PICTURE_FORMATS: tuple[tuple[str, str, Callable[[bytes], bool]], ...] = (
+    ("png", "image/png", lambda b: b.startswith(b"\x89PNG\r\n\x1a\n")),
+    ("jpg", "image/jpeg", lambda b: b.startswith(b"\xff\xd8\xff")),
+    ("webp", "image/webp", lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
+    ("gif", "image/gif", lambda b: b[:6] in (b"GIF87a", b"GIF89a")),
+    ("svg", "image/svg+xml", lambda b: SVG_START_RE.match(b) is not None),
+)
+
+ALIGNS = {"center": "xMidYMid", "top": "xMidYMin"}
+
+
+def picture_format(data: bytes) -> tuple[str, str]:
+    """The extension and the MIME type of picture bytes, from their signature."""
+    for ext, mime, test in PICTURE_FORMATS:
+        if test(data):
+            return ext, mime
+    raise ValueError(
+        f"unknown picture signature: the bytes start {data[:16].hex()}. "
+        f"A board reads {', '.join(ext for ext, _, _ in PICTURE_FORMATS)}."
+    )
+
+
+def picture_name(data: bytes) -> str:
+    """The file name that a board writes linked picture bytes to: `<sha256>.<ext>`."""
+    return f"{hashlib.sha256(data).hexdigest()}.{picture_format(data)[0]}"
 
 
 # The colour roles of the base pieces (`button`, `field`, `dialog` and the rest), each mapped to
@@ -376,7 +407,8 @@ class Board:
         self.roles = {**ROLES, **(roles or {})}
         self.parts: list[str] = []
         self._defs: list[str] = []
-        self._links: list[Path] = []
+        self._links: list[Path | bytes] = []
+        self._blurs: dict[float, str] = {}
         self._clip = 0
 
     def role(self, t: Mapping[str, str], name: str) -> str:
@@ -489,12 +521,17 @@ class Board:
             )
         return f"url(#{gid})"
 
-    def _link(self, p: Path) -> str:
-        """The stand-in href of a picture that the board links. The picture must be a file of the
-        repository or of a spec folder, because a path out of them works on one machine only."""
-        with p.open("rb"):
+    def _link(self, picture: Path | bytes) -> str:
+        """The stand-in href of a picture that the board links. A picture file must be a file of
+        the repository or of a spec folder, because a path out of them works on one machine only.
+        Picture bytes go to `<sha256>.<ext>` beside the board when `save` writes it."""
+        if isinstance(picture, bytes):
+            picture_format(picture)
+            self._links.append(picture)
+            return f"\x00{len(self._links) - 1}\x00"
+        with picture.open("rb"):
             pass
-        file = p.resolve()
+        file = picture.resolve()
         if not any(file.is_relative_to(base) for base in (ROOT.resolve(), *spec_dirs())):
             raise ValueError(
                 f"{file} is outside the repository {ROOT} and its spec folders: "
@@ -503,16 +540,38 @@ class Board:
         self._links.append(file)
         return f"\x00{len(self._links) - 1}\x00"
 
-    def image(self, path: str | Path, x, y, w, h, r=0, fit="slice", *, link: bool = False):
-        """Real art from the repository, embedded as base64. Never a stand-in. With `link`, the
-        SVG holds the path from its folder to the picture and no copy of it."""
-        p = _path(path)
+    def _href(self, picture: str | Path | bytes, link: bool) -> str:
+        """The href of a picture file or of picture bytes: linked, or embedded as base64."""
+        if isinstance(picture, bytes):
+            if link:
+                return self._link(picture)
+            return f"data:{picture_format(picture)[1]};base64,{base64.b64encode(picture).decode()}"
+        p = _path(picture)
         if link:
-            href = self._link(p)
-        else:
-            mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-            href = f"data:{mime};base64,{base64.b64encode(p.read_bytes()).decode()}"
-        mode = "xMidYMid slice" if fit == "slice" else "xMidYMid meet"
+            return self._link(p)
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        return f"data:{mime};base64,{base64.b64encode(p.read_bytes()).decode()}"
+
+    def image(
+        self,
+        path: str | Path | bytes,
+        x,
+        y,
+        w,
+        h,
+        r=0,
+        fit="slice",
+        *,
+        link: bool = False,
+        align: str = "center",
+    ):
+        """Real art from the repository or picture bytes, embedded as base64. Never a stand-in.
+        With `link`, the SVG holds the path from its folder to the picture and no copy of it.
+        `align="top"` keeps the top of a cropped picture. `fit="meet"` ignores `align`."""
+        if align not in ALIGNS:
+            raise ValueError(f"unknown image align {align!r}: {', '.join(ALIGNS)}")
+        href = self._href(path, link)
+        mode = f"{ALIGNS[align]} slice" if fit == "slice" else "xMidYMid meet"
         clip = self._clip_rect(x, y, w, h, r)
         self.add(
             f'<image href="{href}" x="{x}" y="{y}" width="{w}" height="{h}" '
@@ -533,15 +592,18 @@ class Board:
         )
         return f"'{family}'"
 
-    def crop(self, path: str | Path, x, y, w, h, sx, sy, sw, sh, r=0, *, link: bool = False):
-        """A region of a real PNG capture, in the capture's pixels, drawn into a box. `link` is
-        that of `image`."""
-        raw = _path(path).read_bytes()
+    def crop(
+        self, path: str | Path | bytes, x, y, w, h, sx, sy, sw, sh, r=0, *, link: bool = False
+    ):
+        """A region of a real PNG capture (a file or bytes), in the capture's pixels, drawn into
+        a box. `link` is that of `image`."""
+        raw = path if isinstance(path, bytes) else _path(path).read_bytes()
         if raw[:8] != b"\x89PNG\r\n\x1a\n":
-            raise ValueError(f"{Path(path).name}: crop reads PNG only")
+            name = f"bytes {raw[:16].hex()}" if isinstance(path, bytes) else Path(path).name
+            raise ValueError(f"{name}: crop reads PNG only")
         iw, ih = int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
         if link:
-            href = self._link(_path(path))
+            href = self._href(path, link)
         else:
             href = f"data:image/png;base64,{base64.b64encode(raw).decode()}"
         clip = self._clip_rect(x, y, w, h, r)
@@ -550,6 +612,30 @@ class Board:
             f'preserveAspectRatio="xMidYMin slice"><image href="{href}" '
             f'width="{iw}" height="{ih}"/></svg></g>'
         )
+
+    def blurred(
+        self, path_or_bytes: str | Path | bytes, x, y, w, h, blur, scale=1.0, *, link: bool = False
+    ):
+        """A picture drawn blurred in a box, such as the backdrop behind a sheet. `scale` grows
+        the picture about the centre of the box, and the box clips it. `blur` is the
+        `stdDeviation` of the Gaussian blur, in board pixels. `link` is that of `image`."""
+        href = self._href(path_or_bytes, link)
+        key = float(blur)
+        if key not in self._blurs:
+            self._clip += 1
+            self._blurs[key] = f"blur{self._clip}"
+            self._defs.append(
+                f'<filter id="{self._blurs[key]}"><feGaussianBlur stdDeviation="{blur}" '
+                'edgeMode="duplicate"/></filter>'
+            )
+        sw, sh = w * scale, h * scale
+        self.clip(x, y, w, h)
+        self.add(
+            f'<image href="{href}" x="{x + (w - sw) / 2:g}" y="{y + (h - sh) / 2:g}" '
+            f'width="{sw:g}" height="{sh:g}" preserveAspectRatio="xMidYMid slice" '
+            f'filter="url(#{self._blurs[key]})"/>'
+        )
+        self.clip_end()
 
     def icon(self, name: str, x, y, size=24, color=BOARD_INK, sw=2):
         """A glyph of the board's icon source with its top left at (x, y)."""
@@ -916,8 +1002,10 @@ class Board:
             base = _path(folder).resolve()
 
             def href(m: re.Match) -> str:
-                rel = os.path.relpath(self._links[int(m.group(1))], base)
-                return quote(Path(rel).as_posix())
+                picture = self._links[int(m.group(1))]
+                if isinstance(picture, bytes):
+                    return picture_name(picture)
+                return quote(Path(os.path.relpath(picture, base)).as_posix())
 
             parts = LINK_RE.sub(href, parts)
         return (
@@ -928,8 +1016,13 @@ class Board:
         )
 
     def save(self, path: str | Path) -> Path:
+        """Writes the SVG, and each linked picture of bytes once to `<sha256>.<ext>` beside it."""
         p = _path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        pictures = {picture_name(d): d for d in self._links if isinstance(d, bytes)}
+        for name, data in pictures.items():
+            if not (p.parent / name).is_file():
+                (p.parent / name).write_bytes(data)
         p.write_text(self.svg(p.parent))
         return p
 

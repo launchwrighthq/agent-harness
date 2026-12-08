@@ -1,6 +1,7 @@
 """The lw-spec-mockup library draws the worked board and resolves the token files."""
 
 import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -522,3 +523,80 @@ def test_shows_a_linked_picture_of_a_board_on_the_spec_page_as_a_data_uri(tmp_pa
     board = base64.b64decode(uri.partition(",")[2]).decode("utf-8")
     assert board.count(f'<image href="data:image/png;base64,{PNG_BASE64}"') == 2
     assert "today" not in board
+
+
+def test_writes_linked_picture_bytes_once_beside_the_board_and_links_them_each_time(
+    tmp_path: Path,
+) -> None:
+    skill = project(tmp_path, "")
+    name = f"{hashlib.sha256(PNG).hexdigest()}.png"
+
+    done = python(
+        f"data = {PNG!r}; b = Board(10, 10); b.image(data, 0, 0, 4, 4, link=True); "
+        "b.image(data, 5, 5, 4, 4, link=True); b.crop(data, 0, 0, 4, 4, 0, 0, 4, 4, link=True); "
+        "print(b.save('docs/specs/assets/flow/board.svg').read_text())",
+        skill,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "base64" not in done.stdout
+    assert done.stdout.count(f'<image href="{name}" ') == 3
+    folder = tmp_path / "docs/specs/assets/flow"
+    assert sorted(p.name for p in folder.iterdir()) == sorted([name, "board.svg"])
+    assert (folder / name).read_bytes() == PNG
+
+
+def test_embeds_picture_bytes_in_base64_with_the_type_of_their_signature() -> None:
+    jpeg = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + bytes(12)
+
+    done = python(f"b = Board(10, 10); b.image({jpeg!r}, 1, 2, 3, 4); print(b.svg())")
+
+    assert done.returncode == 0, done.stderr
+    assert f'<image href="data:image/jpeg;base64,{base64.b64encode(jpeg).decode()}" ' in (
+        done.stdout
+    )
+
+
+def test_refuses_picture_bytes_of_an_unknown_signature_with_the_first_bytes_in_hex() -> None:
+    done = python("Board(10, 10).image(b'BM6 not a picture', 0, 0, 4, 4, link=True)")
+
+    assert done.returncode == 1
+    start = b"BM6 not a pictur".hex()
+    assert f"ValueError: unknown picture signature: the bytes start {start}" in done.stderr
+
+
+def test_keeps_the_top_of_a_picture_with_top_alignment_and_ignores_it_with_meet() -> None:
+    done = python(
+        f"b = Board(10, 10); b.image({PNG!r}, 0, 0, 4, 4, align='top'); "
+        f"b.image({PNG!r}, 0, 0, 4, 4, fit='meet', align='top'); print(b.svg())"
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count('preserveAspectRatio="xMidYMin slice"') == 1
+    assert done.stdout.count('preserveAspectRatio="xMidYMid meet"') == 1
+
+
+def test_refuses_an_image_align_other_than_center_and_top() -> None:
+    done = python(f"Board(10, 10).image({PNG!r}, 0, 0, 4, 4, align='bottom')")
+
+    assert done.returncode == 1
+    assert "ValueError: unknown image align 'bottom': center, top" in done.stderr
+
+
+def test_draws_a_blurred_picture_scaled_about_the_box_centre_with_one_filter_per_blur() -> None:
+    done = python(
+        f"b = Board(200, 200); b.blurred({PNG!r}, 10, 20, 100, 50, 8, 1.2); "
+        f"b.blurred({PNG!r}, 0, 0, 10, 10, 8); b.blurred({PNG!r}, 0, 0, 10, 10, 4); "
+        "print(b.svg())"
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("<feGaussianBlur ") == 2
+    assert '<filter id="blur1"><feGaussianBlur stdDeviation="8" ' in done.stdout
+    assert '<filter id="blur4"><feGaussianBlur stdDeviation="4" ' in done.stdout
+    assert (
+        '<g clip-path="url(#clip2)"><image href="data:image/png;base64,'
+        f'{PNG_BASE64}" x="0" y="15" width="120" height="60" '
+        'preserveAspectRatio="xMidYMid slice" filter="url(#blur1)"/></g>'
+    ) in done.stdout
+    assert done.stdout.count('filter="url(#blur1)"') == 2
