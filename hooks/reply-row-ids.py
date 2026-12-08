@@ -4,7 +4,7 @@
     reply-row-ids.py Stop    the payload arrives on stdin
 
 `agent_harness.reply` reads the reply and finds the IDs. The test is one of shape, so a token
-that is no row ID can be a finding: a second Stop with the same findings lets the turn end.
+that is no row ID can be a finding: a second Stop that flags the same tokens lets the turn end.
 """
 
 from __future__ import annotations
@@ -28,12 +28,14 @@ RULE = (
 
 
 def stop(payload: dict[str, Any]) -> int:
-    """Exit 2 with the findings of the reply, once per set of findings."""
+    """Exit 2 with the findings of the reply, once per set of flagged tokens."""
     cwd = payload.get("cwd")
     folder = Path(cwd if isinstance(cwd, str) and cwd else os.getcwd())
-    found = reply.findings(reply.last_reply(payload))
+    text = reply.last_reply(payload)
+    found = reply.findings(text)
     try:
-        if not hookio.holds_once(hookio.stop_state(HOOK, payload, folder), found):
+        state = hookio.stop_state(HOOK, payload, folder)
+        if not hookio.holds_once(state, found, reply.flagged(text)):
             return 0
     except (OSError, UnicodeError) as error:
         # Without a saved mark the hold could repeat, so the turn ends.

@@ -383,7 +383,8 @@ block, and a code span that holds more than one ID.
 |---|---|
 | An ID in parentheses, after two words or more in the same sentence or cell: "Needs the app on the new version (R4) first" | Passes. |
 | A table cell that is one ID, in a row where another cell has two words or more | Passes. The row says what the ID is. |
-| An ID in any other place: "Needs R4 first", "R5 to R7" | A finding. |
+| An ID right after "such as", "for example", "e.g." or "like": "a row ID such as R4" | Passes. The ID is an example. Case and a comma after the marker do not matter. |
+| An ID in any other place: "Needs R4 first", "R5 to R7", "Needs `R4` first" | A finding. A code span gives no way around the rule. |
 | A table cell that starts with "same", "ditto", "see above" or "as above" | A finding. |
 
 On a finding, the hook exits 2 with the findings and the rule on stderr, so the turn stays open
@@ -391,8 +392,10 @@ and the agent sends the reply again with the words. The hook lists eight finding
 counts the rest.
 
 The test reads the shape of a token, so `S3` or `H1` can be a finding. For that reason the hook
-holds a turn once per set of findings, with the state files of the comment budget, in the folder
-`reply-row-ids/`. A Stop with the same findings lets the turn end. A state file that the hook
+holds a turn once per hold key, with the state files of the comment budget, in the folder
+`reply-row-ids/`. The hold key is the sorted set of the flagged IDs. A pointer cell has no ID, so
+its finding line goes in the key. A Stop that flags the same IDs lets the turn end, whatever the
+text around them. A Stop that flags another ID holds the turn again. A state file that the hook
 cannot write lets the turn end with the reason on stderr. The hook has no config key. A project
 whose replies name such tokens often lists the hook in `harness.disable`.
 

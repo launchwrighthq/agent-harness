@@ -40,6 +40,36 @@ def test_passes_an_id_in_parentheses_after_words_and_text_that_is_no_reply_prose
     assert reply.findings(text) == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A row ID such as R4 names one row.",
+        "For example, R4 names one row.",
+        "A token, e.g. R4, names one row.",
+        "A token (E.g., R4) names one row.",
+        "A token like R4 names one row.",
+        "A token such as `R4` names one row.",
+    ],
+)
+def test_passes_an_id_right_after_an_example_marker(text: str) -> None:
+    assert reply.findings(text) == []
+
+
+@pytest.mark.parametrize("text", ["R4 is open.", "Needs `R4` first.", "Unlike R4, the gate runs."])
+def test_reports_an_id_with_no_example_marker_before_it(text: str) -> None:
+    assert reply.findings(text) == [f'"R4" has no words before it in: {text.replace("`", "")}']
+
+
+def test_flags_each_token_once_in_sorted_order() -> None:
+    assert reply.flagged("Needs R5 first. Needs R4 and R5 first.") == ["R4", "R5"]
+
+
+def test_flags_the_line_of_a_cell_that_points_at_another_row() -> None:
+    assert reply.flagged("| Publish the library | See above |") == [
+        "the table cell points at another row: See above"
+    ]
+
+
 def test_names_the_id_and_the_sentence_that_holds_it() -> None:
     found = reply.findings("The gate is green. Needs R4 first.")
 

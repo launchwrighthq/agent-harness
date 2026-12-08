@@ -127,17 +127,17 @@ def stop_state(hook: str, payload: dict[str, Any], root: Path) -> Path:
     return Path(base) / hook / f"{name}-{checkout}"
 
 
-def holds_once(state: Path, found: list[str]) -> bool:
-    """Whether a Stop holds the turn for `found`: once per set of findings.
+def holds_once(state: Path, found: list[str], key: list[str] | None = None) -> bool:
+    """Whether a Stop holds the turn for `found`: once per hold key, by default `found` itself.
 
-    The state file is the loop guard: a Stop with the findings of the last held Stop lets the
-    turn end, and a Stop with no finding removes the file. `stop_hook_active` is no guard,
-    because another Stop hook sets it too.
+    The state file is the loop guard: a Stop with the key of the last held Stop lets the turn
+    end, and a Stop with no finding removes the file. `stop_hook_active` is no guard, because
+    another Stop hook sets it too.
     """
     if not found:
         state.unlink(missing_ok=True)
         return False
-    mark = hashlib.sha256("\n".join(found).encode()).hexdigest()
+    mark = hashlib.sha256("\n".join(found if key is None else key).encode()).hexdigest()
     if state.exists() and state.read_text(encoding="utf-8") == mark:
         return False
     state.parent.mkdir(parents=True, exist_ok=True)

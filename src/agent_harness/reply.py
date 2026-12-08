@@ -2,7 +2,8 @@
 
 `last_reply` reads the reply from a Stop payload. `findings` names each row ID that stands with no
 words, and each table cell that points at another row in place of its own text. The test is one
-of shape, so a token such as `S3` can be a finding too: the hook that calls it holds a turn once.
+of shape, so a token such as `S3` can be a finding too: the hook that calls it holds a turn once
+per `flagged` set.
 """
 
 from __future__ import annotations
@@ -24,10 +25,13 @@ PARENS = re.compile(r"\(([^()]*)\)")
 FENCE = re.compile(r"^\s*(```|~~~)")
 CODE_SPAN = re.compile(r"`([^`\n]*)`")
 BLOCK_START = re.compile(r"^\s*([-*+]|\d+[.)]|#{1,6}|>)\s+")
-SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# "e.g." ends no sentence.
+SENTENCE_END = re.compile(r"(?<=[.!?])(?<![eE]\.[gG]\.)\s+")
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}")
 # A cell that sends the reader to another row.
 POINTER = re.compile(r"(same(\s+as\b|\s*[:.,;(]|$)|ditto\b|(see|as)\s+above\b)", re.IGNORECASE)
+# The end of the text before an ID that gives the ID as an example, not as a row.
+EXAMPLE = re.compile(r"(?<![\w.])(such\s+as|for\s+example|e\.g\.|like)\s*,?\s*$", re.IGNORECASE)
 EXCERPT = 80
 MAX_FINDINGS = 8
 
@@ -111,7 +115,8 @@ def _excerpt(unit: str) -> str:
 
 
 def _bare_ids(unit: str) -> list[str]:
-    """Each ID of one sentence or cell that is not in parentheses after two words or more."""
+    """Each ID of one sentence or cell that is not in parentheses after two words or more, and
+    not right after an example marker."""
     glossed = [
         (span.start(), span.end())
         for span in PARENS.finditer(unit)
@@ -120,41 +125,59 @@ def _bare_ids(unit: str) -> list[str]:
     bare: list[str] = []
     for found in ROW_ID.finditer(unit):
         inside = any(start < found.start() < end for start, end in glossed)
-        if not inside and found.group() not in bare:
+        example = EXAMPLE.search(unit[: found.start()]) is not None
+        if not inside and not example and found.group() not in bare:
             bare.append(found.group())
     return bare
 
 
-def _sentence_findings(block: str) -> list[str]:
-    out: list[str] = []
+# A finding: the flagged token, and the line that names it.
+Finding = tuple[str, str]
+
+
+def _sentence_findings(block: str) -> list[Finding]:
+    out: list[Finding] = []
     for sentence in SENTENCE_END.split(block):
         shown = _excerpt(sentence)
-        out += [f'"{row}" has no words before it in: {shown}' for row in _bare_ids(sentence)]
+        out += [(row, f'"{row}" has no words before it in: {shown}') for row in _bare_ids(sentence)]
     return out
 
 
-def _row_findings(row: str) -> list[str]:
-    """The findings of one table row. A cell that is one ID is the ID column of a described row."""
+def _row_findings(row: str) -> list[Finding]:
+    """The findings of one table row. A cell that is one ID is the ID column of a described row.
+
+    A pointer cell holds no ID, so its line is its token.
+    """
     cells = [cell.strip(" *_") for cell in row.strip().strip("|").split("|")]
-    out: list[str] = []
+    out: list[Finding] = []
     for at, cell in enumerate(cells):
         if POINTER.match(cell):
-            out.append(f"the table cell points at another row: {_excerpt(cell)}")
+            line = f"the table cell points at another row: {_excerpt(cell)}"
+            out.append((line, line))
         if not ROW_ID.fullmatch(cell):
             out += _sentence_findings(cell)
         elif not any(_words(other) >= 2 for i, other in enumerate(cells) if i != at):
-            out.append(f'"{cell}" has no words in its table row: {_excerpt(row)}')
+            out.append((cell, f'"{cell}" has no words in its table row: {_excerpt(row)}'))
     return out
 
 
-def findings(text: str) -> list[str]:
-    """What the row ID rule refuses in a reply, one line per ID and place, in reply order."""
-    out: list[str] = []
+def _all_findings(text: str) -> list[Finding]:
+    out: list[Finding] = []
     for block in _blocks(text):
         if not block.startswith("|"):
             out += _sentence_findings(block)
         elif not TABLE_RULE.match(block):
             out += _row_findings(block)
-    unique = list(dict.fromkeys(out))
+    return out
+
+
+def flagged(text: str) -> list[str]:
+    """The tokens of every finding of a reply, sorted and each once."""
+    return sorted({token for token, _ in _all_findings(text)})
+
+
+def findings(text: str) -> list[str]:
+    """What the row ID rule refuses in a reply, one line per ID and place, in reply order."""
+    unique = list(dict.fromkeys(line for _, line in _all_findings(text)))
     extra = len(unique) - MAX_FINDINGS
     return unique if extra <= 0 else [*unique[:MAX_FINDINGS], f"and {extra} more"]

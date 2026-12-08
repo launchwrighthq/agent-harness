@@ -189,3 +189,29 @@ def test_opens_no_env_file_with_the_default_config(tmp_path: Path) -> None:
 )
 def test_reads_a_backup_name_and_the_secrets_folder_as_a_backup(path: str, backup: bool) -> None:
     assert hookio.is_backup(path) is backup
+
+
+def test_holds_a_stop_once_per_set_of_findings(tmp_path: Path) -> None:
+    state = tmp_path / "hook" / "s1"
+
+    assert hookio.holds_once(state, ["a", "b"]) is True
+    assert hookio.holds_once(state, ["a", "b"]) is False
+    assert hookio.holds_once(state, ["a", "c"]) is True
+
+
+def test_holds_a_stop_once_per_key_when_the_findings_change(tmp_path: Path) -> None:
+    state = tmp_path / "hook" / "s1"
+
+    assert hookio.holds_once(state, ["a R4 b"], ["R4"]) is True
+    assert hookio.holds_once(state, ["c R4 d"], ["R4"]) is False
+    assert hookio.holds_once(state, ["c R5 d"], ["R5"]) is True
+
+
+def test_removes_the_state_on_a_stop_with_no_finding(tmp_path: Path) -> None:
+    state = tmp_path / "hook" / "s1"
+    assert hookio.holds_once(state, ["a"], ["R4"]) is True
+
+    assert hookio.holds_once(state, [], ["R4"]) is False
+
+    assert not state.exists()
+    assert hookio.holds_once(state, ["a"], ["R4"]) is True

@@ -57,6 +57,35 @@ def test_holds_the_turn_again_when_the_findings_change(tmp_path: Path) -> None:
     assert again.returncode == 2
 
 
+def test_lets_the_turn_end_on_a_second_stop_that_flags_the_same_token_in_other_text(
+    tmp_path: Path,
+) -> None:
+    project = hook_project.make_project(tmp_path / "project")
+    assert stop(project, "Needs R4 first.").returncode == 2
+
+    again = stop(project, "The gate waits on R4 today.")
+
+    assert (again.returncode, again.stdout) == (0, "")
+
+
+def test_holds_the_turn_again_on_a_second_stop_that_flags_another_token(tmp_path: Path) -> None:
+    project = hook_project.make_project(tmp_path / "project")
+    assert stop(project, "Needs R4 first.").returncode == 2
+
+    again = stop(project, "The gate waits on R4 and D8 today.")
+
+    assert again.returncode == 2
+    assert '"D8" has no words before it' in again.stderr
+
+
+def test_lets_the_turn_end_for_a_row_id_given_as_an_example(tmp_path: Path) -> None:
+    project = hook_project.make_project(tmp_path / "project")
+
+    done = stop(project, "A token such as R4 names one row.")
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
 def test_holds_each_session_once(tmp_path: Path) -> None:
     project = hook_project.make_project(tmp_path / "project")
     assert stop(project, "Needs R4 first.", "s1").returncode == 2
