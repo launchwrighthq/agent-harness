@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from agent_harness.install.plan import PlannedHook
+from agent_harness.install.plan import Plan, PlannedGitHook, PlannedHook
 from agent_harness.manifest import Fixture
 from agent_harness.selftest import (
     PLAIN_SKIP,
@@ -11,6 +11,7 @@ from agent_harness.selftest import (
     judge,
     label,
     names_plain,
+    run_global_hooks,
 )
 
 ASK = Fixture(expect="context", prompt="x")
@@ -113,3 +114,19 @@ def test_sends_an_edit_to_codex_as_an_apply_patch(tmp_path: Path) -> None:
     assert label(Fixture(expect="deny", tool="Bash", command="a\nb", decoy=True)) == (
         "Bash a\\nb (decoy workdir)"
     )
+
+
+def test_reports_each_global_hooks_run_as_skipped_without_git_config(tmp_path: Path) -> None:
+    plan = Plan(githooks=[PlannedGitHook("commit-msg-demo", "pkg", "commit-msg", "t")])
+
+    results = run_global_hooks(plan, tmp_path, git_config=False)
+
+    assert [r.line() for r in results] == [
+        f"SKIP global-hooks {case}: skipped: --no-git-config"
+        for case in (
+            "a plain global hook with run",
+            "a plain global hook with skip",
+            "a global hook that runs .git/hooks with run",
+            "a global hook that runs .git/hooks with skip",
+        )
+    ]

@@ -197,3 +197,46 @@ def test_runs_no_global_hooks_case_for_a_plan_with_no_git_hook(
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert "global-hooks" not in done.stdout
+
+
+def unset_git_config(repo: Path) -> None:
+    for key in ("core.hooksPath", "harness.globalHooks"):
+        subprocess.run(["git", "-C", str(repo), "config", "--unset", key], check=False)
+
+
+def test_passes_a_clone_with_no_hooks_path_with_no_git_config(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", "--from", str(package))
+    unset_git_config(repo)
+
+    done = ah("selftest", "--no-git-config")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    skipped = [line for line in lines if " global-hooks " in line]
+    assert skipped == [
+        f"SKIP global-hooks {case}: skipped: --no-git-config" for case in GLOBAL_HOOK_CASES
+    ]
+    ran = [line for line in lines if line.startswith(("ok   ", "FAIL "))]
+    assert lines[-1] == f"ah selftest: {len(ran)} of {len(ran)} fixture runs pass"
+
+
+def test_refuses_a_clone_with_no_hooks_path_without_the_flag(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", "--from", str(package))
+    unset_git_config(repo)
+
+    done = ah("selftest")
+
+    assert done.returncode == 1
+    assert "the install differs from its lockfile (core.hooksPath" in done.stderr
+    assert "so run ah install --project first" in done.stderr
+
+
+def test_refuses_an_unknown_argument_with_the_usage_line(repo: Path, ah: Ah) -> None:
+    done = ah("selftest", "--fast")
+
+    assert done.returncode == 2
+    assert "usage: ah selftest [-h] [--no-git-config]" in done.stderr

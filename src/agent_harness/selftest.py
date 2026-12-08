@@ -13,12 +13,12 @@ the case `global-hooks` runs each global git hook once at `run` and never at `sk
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 from collections import Counter
 from collections.abc import Sequence
@@ -583,10 +583,14 @@ def _global_hooks_detail(runs: Counter[str], mode: str, chained: bool) -> str:
     return ""
 
 
-def run_global_hooks(plan: Plan, root: Path) -> list[Result]:
+GIT_CONFIG_SKIP = "skipped: --no-git-config"
+
+
+def run_global_hooks(plan: Plan, root: Path, *, git_config: bool = True) -> list[Result]:
     """The case `global-hooks`: each global hook variant with `run` and with `skip`.
 
-    A plan with no git hook installs no dispatcher, so it has no case.
+    A plan with no git hook installs no dispatcher, so it has no case. Without `git_config`,
+    each run is skipped.
     """
     if not plan.githooks:
         return []
@@ -594,6 +598,10 @@ def run_global_hooks(plan: Plan, root: Path) -> list[Result]:
     results: list[Result] = []
     for variant, more in GLOBAL_HOOK_VARIANTS.items():
         for mode in ("run", "skip"):
+            name = f"{variant} with {mode}"
+            if not git_config:
+                results.append(Result("global-hooks", "git", name, "", GIT_CONFIG_SKIP))
+                continue
             with tempfile.TemporaryDirectory(prefix="ah-global-hooks-") as tmp_name:
                 try:
                     runs = _global_hooks_run(Path(tmp_name).resolve(), dispatcher, mode, more)
@@ -601,7 +609,7 @@ def run_global_hooks(plan: Plan, root: Path) -> list[Result]:
                     detail = str(error)
                 else:
                     detail = _global_hooks_detail(runs, mode, chained=more != "")
-            results.append(Result("global-hooks", "git", f"{variant} with {mode}", detail))
+            results.append(Result("global-hooks", "git", name, detail))
     return results
 
 
@@ -615,12 +623,21 @@ def main(argv: list[str]) -> int:
         require_lock,
     )
 
-    if argv:
-        print("usage: ah selftest", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(
+        prog="ah selftest",
+        description="Run every fixture of every enabled hook of the installed manifests.",
+    )
+    parser.add_argument(
+        "--no-git-config",
+        dest="git_config",
+        action="store_false",
+        help="skip core.hooksPath and harness.globalHooks, which a fresh clone in CI lacks,"
+        " and the global-hooks runs",
+    )
+    args = parser.parse_args(argv)
     root = config.find_root()
     cfg = config.load(root)
-    diffs = check_project(root, cfg)
+    diffs = check_project(root, cfg, git_config=args.git_config)
     if diffs:
         names = ", ".join(path for path, _ in diffs[:5])
         raise HarnessError(
@@ -631,7 +648,7 @@ def main(argv: list[str]) -> int:
     results = [
         *run_selftest(plan, root, plain_env_files(cfg)),
         *run_portability(plan, root),
-        *run_global_hooks(plan, root),
+        *run_global_hooks(plan, root, git_config=args.git_config),
     ]
     for result in results:
         print(result.line())
