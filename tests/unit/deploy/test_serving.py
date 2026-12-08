@@ -271,3 +271,149 @@ def test_reads_json_lines_from_a_command(tmp_path: Path) -> None:
 def test_rejects_an_unknown_read_method(tmp_path: Path) -> None:
     with pytest.raises(HarnessError, match=r"deploy\.targets\.production\.read must be one of"):
         read_target("production", {"read": "kubectl"}, tmp_path)
+
+
+TEMPLATE = "https://console.${OPERATOR_DOMAIN}/health"
+
+
+class FakeFetch:
+    """Answers every GET with one body and keeps each URL."""
+
+    def __init__(self, body: str = "v7") -> None:
+        self.body = body
+        self.urls: list[str] = []
+
+    def __call__(self, url: str, seconds: float) -> Fetched:
+        self.urls.append(url)
+        return Fetched(self.body)
+
+
+def test_fills_the_url_from_the_process_env_and_prints_only_the_template(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPERATOR_DOMAIN", "secret-host.example.net")
+    fetch = FakeFetch()
+
+    reading = read_target("web", {"read": "http", "url": TEMPLATE}, tmp_path, fetch=fetch)
+
+    assert fetch.urls == ["https://console.secret-host.example.net/health"]
+    assert [(r.node, r.version) for r in reading.rows] == [(TEMPLATE, "v7")]
+    assert "secret-host" not in repr(reading)
+
+
+def test_fills_a_key_that_the_process_env_lacks_from_the_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPERATOR_DOMAIN", raising=False)
+    (tmp_path / "console.env").write_text("# Console\nOPERATOR_DOMAIN=from-file.example.net\n")
+    fetch = FakeFetch()
+    spec = {"read": "http", "url": TEMPLATE, "envFile": "console.env"}
+
+    reading = read_target("web", spec, tmp_path, fetch=fetch)
+
+    assert fetch.urls == ["https://console.from-file.example.net/health"]
+    assert reading.problems == []
+    assert "from-file" not in repr(reading)
+
+
+def test_names_a_url_key_that_has_no_value_and_fetches_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPERATOR_DOMAIN", raising=False)
+    (tmp_path / "console.env").write_text("OTHER_KEY=hidden-value\n")
+    fetch = FakeFetch()
+    spec = {"read": "http", "url": TEMPLATE, "envFile": "console.env"}
+
+    reading = read_target("web", spec, tmp_path, fetch=fetch)
+
+    assert fetch.urls == []
+    assert reading.rows == []
+    assert reading.problems == [
+        f"GET {TEMPLATE} needs OPERATOR_DOMAIN, and the process env or console.env has none"
+    ]
+    assert "hidden-value" not in repr(reading)
+
+
+def test_names_the_template_when_a_filled_url_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPERATOR_DOMAIN", "secret-host.example.net")
+
+    def fetch(url: str, seconds: float) -> Fetched:
+        raise HarnessError(f"GET {url} failed: timed out")
+
+    reading = read_target("web", {"read": "http", "url": TEMPLATE}, tmp_path, fetch=fetch)
+
+    assert reading.problems == [f"GET {TEMPLATE} failed: timed out"]
+
+
+def test_names_a_health_field_that_is_not_true_as_a_problem(tmp_path: Path) -> None:
+    fetch = FakeFetch(json.dumps({"ok": False, "release": "r9"}))
+    spec = {
+        "read": "http",
+        "url": "https://app.example.com/health",
+        "field": "release",
+        "healthField": "ok",
+    }
+
+    reading = read_target("web", spec, tmp_path, fetch=fetch)
+
+    assert reading.problems == ["GET https://app.example.com/health has ok = false"]
+    assert [(r.version, r.state) for r in reading.rows] == [("r9", "unhealthy")]
+
+
+def test_reads_a_true_health_field_as_healthy(tmp_path: Path) -> None:
+    fetch = FakeFetch(json.dumps({"status": {"ok": True}, "release": "r9"}))
+    spec = {
+        "read": "http",
+        "url": "https://app.example.com/health",
+        "field": "release",
+        "healthField": "status.ok",
+    }
+
+    reading = read_target("web", spec, tmp_path, fetch=fetch)
+
+    assert reading.problems == []
+    assert [(r.version, r.state) for r in reading.rows] == [("r9", "healthy")]
+
+
+def test_rejects_a_health_field_with_a_header(tmp_path: Path) -> None:
+    spec = {"read": "http", "url": "https://x.test/v", "header": "X-Release", "healthField": "ok"}
+
+    with pytest.raises(HarnessError, match=r"deploy\.targets\.web\.healthField must be"):
+        read_target("web", spec, tmp_path, fetch=FakeFetch())
+
+
+def test_rejects_an_unknown_value_kind(tmp_path: Path) -> None:
+    spec = {"read": "http", "url": "https://x.test/v", "value": "digest"}
+
+    with pytest.raises(HarnessError, match=r"deploy\.targets\.web\.value must be one of"):
+        read_target("web", spec, tmp_path, fetch=FakeFetch())
+
+
+def test_maps_a_served_commit_through_the_commit_version(tmp_path: Path) -> None:
+    sha = "c" * 40
+    spec = {"read": "http", "url": "https://x.test/v", "field": "release", "value": "commit"}
+
+    def version_of(commit: str) -> str:
+        if commit != sha:
+            raise HarnessError(f"this checkout does not hold commit {commit[:8]}: run git fetch")
+        return "412"
+
+    reading = read_target(
+        "web",
+        spec,
+        tmp_path,
+        fetch=FakeFetch(json.dumps({"release": sha})),
+        commit_version=version_of,
+    )
+
+    assert [(r.version, r.detail) for r in reading.rows] == [("412", "commit cccccccc")]
+    assert reading.problems == []
+
+
+def test_rejects_a_commit_value_without_a_commit_version(tmp_path: Path) -> None:
+    spec = {"read": "http", "url": "https://x.test/v", "value": "commit"}
+
+    with pytest.raises(HarnessError, match=r"deploy\.targets\.web\.value is commit"):
+        read_target("web", spec, tmp_path, fetch=FakeFetch())

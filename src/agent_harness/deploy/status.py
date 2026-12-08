@@ -56,6 +56,7 @@ from agent_harness.deploy.records import (
 )
 from agent_harness.deploy.serving import (
     READ_TIMEOUT,
+    CommitVersion,
     Execute,
     Fetch,
     Reading,
@@ -134,6 +135,23 @@ class Versions:
         if sha not in self.cache:
             self.cache[sha] = self._count(sha) if self.kind == "git-count" else self._run(sha)
         return self.cache[sha]
+
+    def of_commit(self, sha: str) -> str:
+        """The version of a commit that a target serves. Raises with the reason when none."""
+        if not SHA.fullmatch(sha):
+            raise HarnessError(f"{sha!r} is not a 40-character commit sha")
+        found = self._of_sha(sha)
+        if found is not None:
+            return found
+        if sha in self.failures:
+            raise HarnessError(self.failures[sha])
+        if self.kind == "git-count":
+            raise HarnessError(f"this checkout does not hold commit {sha[:8]}: run git fetch")
+        raise HarnessError(f"{self.command[0]} printed no version for {sha[:8]}")
+
+    def commit_versions(self) -> CommitVersion | None:
+        """`of_commit`, or None for `digest`, which reads a record and not a commit."""
+        return None if self.kind == "digest" else self.of_commit
 
     def failed(self, shas: Iterable[object]) -> list[str]:
         """The failure line of each commit in `shas` whose lookup failed, each commit once."""
@@ -815,7 +833,7 @@ def report(
     if not isinstance(digest_key, str) or not isinstance(version_key, str):
         raise HarnessError("deploy.recordDigest and deploy.recordVersion must be dotted keys")
     records = read_records(record_folders(root, folder), digest_key, version_key)
-    readings = read_targets(ctx.section, root, ctx.run, ctx.fetch)
+    readings = read_targets(ctx.section, root, ctx.run, ctx.fetch, ctx.versions.commit_versions())
     views: list[dict[str, Any]] = []
     for env in chosen:
         if hours is None:

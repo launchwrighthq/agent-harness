@@ -243,6 +243,26 @@ def test_reads_the_live_version_from_a_response_header(tmp_path: Path, version_u
     assert [(r.node, r.version) for r in reading.rows] == [(version_url, "0f1e2d3c")]
 
 
+def test_fills_a_loopback_url_from_an_env_file_and_shows_the_template(
+    tmp_path: Path, version_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("VERSION_PORT", raising=False)
+    port = version_url.rsplit(":", 1)[1].split("/", 1)[0]
+    (tmp_path / "local.env").write_text(f"VERSION_PORT={port}\n")
+    template = "http://127.0.0.1:${VERSION_PORT}/version"
+    spec = {
+        "read": "http",
+        "url": template,
+        "envFile": "local.env",
+        "field": "version.build",
+    }
+
+    reading = read_target("web", spec, tmp_path)
+
+    assert [(r.node, r.version) for r in reading.rows] == [(template, "1234")]
+    assert reading.problems == []
+
+
 def test_stops_a_command_that_runs_past_its_timeout(tmp_path: Path) -> None:
     argv = [sys.executable, "-c", "import threading; threading.Event().wait()"]
 

@@ -1,6 +1,7 @@
 import io
 import json
 import re
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 
 from agent_harness import HarnessError, config
-from agent_harness.deploy.serving import Done
+from agent_harness.deploy.serving import Done, Fetched
 from agent_harness.deploy.status import report, window_hours
 
 RECORDED = Path(__file__).resolve().parents[3] / "fixtures" / "deploy" / "github"
@@ -518,3 +519,67 @@ def test_fails_on_a_missing_workflow_that_the_config_names(tmp_path: Path) -> No
 
     with pytest.raises(HarnessError, match=r"workflow deploy\.yml not found"):
         run_report(tmp_path, gh=FakeGh(failures={"run list": WORKFLOW_404}))
+
+
+COMMIT_TARGET_CONFIG = """
+[deploy]
+version = "git-count"
+
+[deploy.ci]
+workflows = []
+
+[deploy.targets.web]
+read = "http"
+url = "https://app.example.com/health"
+field = "release"
+value = "commit"
+"""
+
+
+def commit_twice(root: Path) -> str:
+    """A repository at `root` with two empty commits. Gives the sha of the second."""
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "--quiet"], check=True)
+    for message in ("one", "two"):
+        subprocess.run(
+            [*git, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", message], check=True
+        )
+    done = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def served_target(root: Path, sha: str) -> dict[str, Any]:
+    out = io.StringIO()
+    body = json.dumps({"release": sha})
+
+    code = report(["--json"], root, out, fetch=lambda url, seconds: Fetched(body), now=NOW)
+
+    assert code == 0
+    (env,) = json.loads(out.getvalue())["environments"]
+    (target,) = env["targets"]
+    return dict(target)
+
+
+def test_prints_the_git_count_version_of_the_commit_that_an_http_target_serves(
+    tmp_path: Path,
+) -> None:
+    sha = commit_twice(tmp_path)
+    write_config(tmp_path, COMMIT_TARGET_CONFIG)
+
+    target = served_target(tmp_path, sha)
+
+    assert [(r["version"], r["detail"]) for r in target["rows"]] == [("2", f"commit {sha[:8]}")]
+    assert target["problems"] == []
+
+
+def test_names_a_served_commit_that_the_repository_does_not_hold(tmp_path: Path) -> None:
+    commit_twice(tmp_path)
+    write_config(tmp_path, COMMIT_TARGET_CONFIG)
+
+    target = served_target(tmp_path, "d" * 40)
+
+    assert [r["version"] for r in target["rows"]] == ["-"]
+    assert target["problems"] == [
+        "GET https://app.example.com/health: this checkout does not hold commit dddddddd: "
+        "run git fetch"
+    ]

@@ -14,6 +14,8 @@ Every method only reads. A node that does not answer gives a problem line with t
 from __future__ import annotations
 
 import json
+import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,8 +27,13 @@ from pathlib import Path
 from typing import Any
 
 from agent_harness import HarnessError
+from agent_harness.env import envfile
 
 READ_METHODS = ("lw", "ssh-docker", "http", "command")
+
+# What an `http` target prints: the value as it is, or the version of the commit it names.
+HTTP_VALUES = ("version", "commit")
+URL_KEY = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # Seconds that one node or URL may take to answer, when the target sets no `timeout`.
 READ_TIMEOUT = 20
@@ -122,6 +129,9 @@ class Fetched:
 Fetch = Callable[[str, float], Fetched]
 # One GET of a target, with the timeout of the target bound.
 Get = Callable[[str], Fetched]
+# The version of a commit sha by `[deploy] version`. It raises HarnessError with the reason
+# when the commit has no version.
+CommitVersion = Callable[[str], str]
 
 
 def fetch_url(url: str, seconds: float) -> Fetched:
@@ -141,6 +151,7 @@ def read_targets(
     root: Path,
     run: Execute = execute,
     fetch: Fetch = fetch_url,
+    commit_version: CommitVersion | None = None,
 ) -> list[Reading]:
     """Every target of a `[deploy]` section, in the order of the config."""
     targets = section.get("targets") or {}
@@ -150,7 +161,7 @@ def read_targets(
     for name, spec in targets.items():
         if not isinstance(spec, Mapping):
             raise HarnessError(f"deploy.targets.{name} must be a table")
-        out.append(read_target(str(name), spec, root, run, fetch))
+        out.append(read_target(str(name), spec, root, run, fetch, commit_version))
     return out
 
 
@@ -160,6 +171,7 @@ def read_target(
     root: Path,
     run: Execute = execute,
     fetch: Fetch = fetch_url,
+    commit_version: CommitVersion | None = None,
 ) -> Reading:
     key = f"deploy.targets.{name}"
     method = spec.get("read")
@@ -176,7 +188,7 @@ def read_target(
     elif method == "ssh-docker":
         _read_ssh_docker(reading, spec, root, bound, key)
     elif method == "http":
-        _read_http(reading, spec, lambda url: fetch(url, seconds), key)
+        _read_http(reading, spec, root, lambda url: fetch(url, seconds), key, commit_version)
     else:
         _read_command(reading, spec, root, bound, key)
     return reading
@@ -327,41 +339,142 @@ def _docker_rows(reading: Reading, node: str, out: str, roles: Mapping[str, Any]
     return found
 
 
-def _read_http(reading: Reading, spec: Mapping[str, Any], fetch: Get, key: str) -> None:
+def _check_http(
+    spec: Mapping[str, Any], key: str, commit_version: CommitVersion | None
+) -> tuple[str, str]:
+    """The `url` template and the `value` of an `http` target, after a check of every key."""
     url = spec.get("url")
     if not isinstance(url, str) or not url:
         raise HarnessError(f"{key}.url must be a URL")
     header = spec.get("header")
-    path = spec.get("field")
-    if header is not None and (not isinstance(header, str) or not header or path is not None):
+    if header is not None and (
+        not isinstance(header, str) or not header or spec.get("field") is not None
+    ):
         raise HarnessError(f"{key}.header must be a header name, and it excludes {key}.field")
-    try:
-        answer = fetch(url)
-    except HarnessError as error:
-        reading.problems.append(str(error))
+    health = spec.get("healthField")
+    if health is not None and (not isinstance(health, str) or not health or header is not None):
+        raise HarnessError(
+            f"{key}.healthField must be a dotted JSON key, and it excludes {key}.header"
+        )
+    env_file = spec.get("envFile")
+    if env_file is not None and (not isinstance(env_file, str) or not env_file):
+        raise HarnessError(f"{key}.envFile must be a path from the repository root")
+    value = spec.get("value", "version")
+    if value not in HTTP_VALUES:
+        raise HarnessError(f"{key}.value must be one of {', '.join(HTTP_VALUES)}, not {value!r}")
+    if value == "commit" and commit_version is None:
+        raise HarnessError(f"{key}.value is commit, so deploy.version must be git-count or command")
+    return url, str(value)
+
+
+def _fill_url(reading: Reading, template: str, env_file: object, root: Path) -> str | None:
+    """`template` with each `${KEY}` filled. A key that has no value adds a problem."""
+    names = list(dict.fromkeys(URL_KEY.findall(template)))
+    values = {name: os.environ[name] for name in names if os.environ.get(name)}
+    if len(values) < len(names) and isinstance(env_file, str):
+        try:
+            parsed = envfile.read(root / env_file)
+        except envfile.EnvFileError as error:
+            reading.problems.append(f"GET {template} cannot fill its keys: {error}")
+            return None
+        for name in names:
+            found = parsed.find(name)
+            if name not in values and found is not None and found[1].value:
+                values[name] = found[1].value
+    missing = [name for name in names if name not in values]
+    if missing:
+        where = f"the process env or {env_file}" if isinstance(env_file, str) else "the process env"
+        reading.problems.append(f"GET {template} needs {', '.join(missing)}, and {where} has none")
+        return None
+    return URL_KEY.sub(lambda match: values[match.group(1)], template)
+
+
+def _dotted(node: object, path: str) -> tuple[bool, object]:
+    """Whether the JSON `node` holds the dotted key `path`, and its value."""
+    for part in path.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return False, None
+        node = node[part]
+    return True, node
+
+
+def _read_http(
+    reading: Reading,
+    spec: Mapping[str, Any],
+    root: Path,
+    fetch: Get,
+    key: str,
+    commit_version: CommitVersion | None,
+) -> None:
+    """One GET. Every line shows the `url` template, so no env value reaches the output."""
+    url, value = _check_http(spec, key, commit_version)
+    filled = _fill_url(reading, url, spec.get("envFile"), root)
+    if filled is None:
         return
-    body = answer.body
+    try:
+        answer = fetch(filled)
+    except HarnessError as error:
+        reading.problems.append(str(error).replace(filled, url))
+        return
+    version = _http_version(reading, spec, answer, url, key)
+    if version is None:
+        return
+    state = "answered"
+    health = spec.get("healthField")
+    if isinstance(health, str):
+        state = _health(reading, answer.body, url, health, key)
+    detail = ""
+    if value == "commit" and commit_version is not None:
+        detail = f"commit {version[:8]}"
+        try:
+            version = commit_version(version)
+        except HarnessError as error:
+            reading.problems.append(f"GET {url}: {error}")
+            version = "-"
+    reading.rows.append(Serve(url, "-", version or "-", "-", state, detail))
+
+
+def _http_version(
+    reading: Reading, spec: Mapping[str, Any], answer: Fetched, url: str, key: str
+) -> str | None:
+    """The value of `header`, of `field` or of the whole body. None adds a problem."""
+    header = spec.get("header")
     if isinstance(header, str):
         found = answer.headers.get(header.lower())
         if not found:
             reading.problems.append(f"GET {url} has no header {header}")
-            return
-        reading.rows.append(Serve(url, "-", found.strip(), "-", "answered"))
-        return
-    version = body.strip()
-    if isinstance(path, str) and path:
-        try:
-            node: object = json.loads(body)
-        except json.JSONDecodeError:
-            reading.problems.append(f"GET {url} did not answer JSON, so {key}.field cannot apply")
-            return
-        for part in path.split("."):
-            if not isinstance(node, Mapping) or part not in node:
-                reading.problems.append(f"GET {url} has no key {path}")
-                return
-            node = node[part]
-        version = str(node)
-    reading.rows.append(Serve(url, "-", version or "-", "-", "answered"))
+            return None
+        return found.strip()
+    path = spec.get("field")
+    if not isinstance(path, str) or not path:
+        return answer.body.strip()
+    try:
+        body: object = json.loads(answer.body)
+    except json.JSONDecodeError:
+        reading.problems.append(f"GET {url} did not answer JSON, so {key}.field cannot apply")
+        return None
+    held, node = _dotted(body, path)
+    if not held:
+        reading.problems.append(f"GET {url} has no key {path}")
+        return None
+    return str(node)
+
+
+def _health(reading: Reading, body: str, url: str, path: str, key: str) -> str:
+    """`healthy` when the dotted key `path` of the body is true, else a problem line."""
+    try:
+        parsed: object = json.loads(body)
+    except json.JSONDecodeError:
+        reading.problems.append(f"GET {url} did not answer JSON, so {key}.healthField cannot apply")
+        return "unhealthy"
+    held, node = _dotted(parsed, path)
+    if not held:
+        reading.problems.append(f"GET {url} has no key {path}")
+        return "unhealthy"
+    if node is not True:
+        reading.problems.append(f"GET {url} has {path} = {json.dumps(node)}")
+        return "unhealthy"
+    return "healthy"
 
 
 def _read_command(

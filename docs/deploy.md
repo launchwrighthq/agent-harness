@@ -123,8 +123,32 @@ A record without `environment` belongs to the environment that its file stem nam
 |---|---|---|
 | `lw` | `target` (default: the name), `lw` (default: `lw`, for example `npx lw`) | `lw deploy status <target> --json`: the nodes, the release log line and the problems. |
 | `ssh-docker` | `nodes`, or `nodesCommand` (a command that prints one host per line), `roles` (role to container name prefix), `optionalRoles` (roles that a node may lack), `user`, `ssh` | `docker ps` and `docker image inspect` on each node over SSH. |
-| `http` | `url`, `field` (a dotted key of a JSON body) or `header` (a response header that holds the live version) | One GET with the agent `agent-harness-deploy-status`. |
+| `http` | `url`, `field` (a dotted key of a JSON body) or `header` (a response header that holds the live version), `envFile`, `healthField`, `value`. See below. | One GET with the agent `agent-harness-deploy-status`. |
 | `command` | `command` | A command that prints JSON lines with `node`, `role`, `version`, `digest`, `state` and `problem`. |
+
+An `http` target takes these keys:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | none | The URL of the GET. It may hold `${KEY}`. Each key comes from the process env, else from `envFile`. A key with no value, or an empty value, is a problem of the target that names the key. The target then makes no GET. |
+| `envFile` | none | A path from the repository root to a plain `KEY=value` env file. The target takes only the keys that `url` names. A file that does not exist or does not parse is a problem of the target. |
+| `field` | none | A dotted key of a JSON body that holds the value. Without `field` and `header`, the whole body is the value. |
+| `header` | none | A response header that holds the value. It excludes `field` and `healthField`. |
+| `healthField` | none | A dotted key of a JSON body whose value must be `true`. Another value is the problem `GET <url> has <field> = <value>`, and the row reads `unhealthy`. With `true` the row reads `healthy`. |
+| `value` | `version` | `version` prints the value as it is. `commit` reads the value as a 40-character commit sha and prints its version by `[deploy] version`, so `git-count` prints the commit count. The row detail names the commit. A sha that this checkout does not hold, or that gets no version, is a problem. `commit` needs `version = "git-count"` or `"command"`. |
+
+Every row, problem and error of an `http` target shows the `url` template, never the filled URL,
+so no env value reaches the output.
+
+```toml
+[deploy.targets.console]
+read = "http"
+url = "https://console.${OPERATOR_DOMAIN}/health"
+envFile = ".env.production"
+field = "release"
+healthField = "ok"
+value = "commit"
+```
 
 Each target has `env`, the environment that it serves. The default is the target name. A target
 whose `env` names no environment prints under every environment.
