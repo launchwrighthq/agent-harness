@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from agent_harness import HarnessError, __version__, hookio
 from agent_harness.config import CONFIG_FILE, Config
@@ -30,7 +32,6 @@ from agent_harness.install.plan import (
     ENGINE_DIR,
     ENGINE_PARTS,
     EXTRA_DIR,
-    FRONT_MATTER,
     GITHOOK_DIR,
     INTERPRETERS,
     LOCK_FILE,
@@ -39,11 +40,14 @@ from agent_harness.install.plan import (
     RULE_DIR,
     SKILL_DIR,
     Plan,
+    PlannedHook,
     build_plan,
     dispatcher_files,
     engine_files,
     extra_manifest_files,
     files_under,
+    interpreter_for,
+    is_always_loaded,
     order,
 )
 from agent_harness.manifest import Manifest, read_manifest
@@ -454,12 +458,20 @@ RETIRED_NOTE = (
     "A retired hook. ah install keeps this file so that an older settings file does not fail."
     " A later install removes it."
 )
-# The no-op of a retired hook by suffix: a file that the interpreter of the old hook command
-# runs with exit 0 and no output.
-RETIRED_BODIES = {
-    **dict.fromkeys((".py", ".sh", ".bash"), f"# {RETIRED_NOTE}\n"),
-    **dict.fromkeys((".js", ".mjs", ".cjs"), f"// {RETIRED_NOTE}\n"),
-}
+HASH_SUFFIXES = (".py", ".sh", ".bash")
+NODE_SUFFIXES = (".js", ".mjs", ".cjs")
+
+
+def no_op_bodies(note: str) -> dict[str, str]:
+    """A no-op by suffix: a file that the interpreter of the old hook command runs with exit 0 and
+    no output."""
+    return {
+        **dict.fromkeys(HASH_SUFFIXES, f"# {note}\n"),
+        **dict.fromkeys(NODE_SUFFIXES, f"// {note}\n"),
+    }
+
+
+RETIRED_BODIES = no_op_bodies(RETIRED_NOTE)
 
 
 def retired_hooks(
@@ -517,6 +529,194 @@ def retired_hooks_line(retired: Sequence[str]) -> str:
     )
 
 
+LEGACY_KEY = "harness.legacyHooks"
+LEGACY_NOTE = f"A legacy hook path of [{LEGACY_KEY}] in {CONFIG_FILE.as_posix()}."
+LEGACY_NO_OPS = no_op_bodies(f"{LEGACY_NOTE} ah install keeps this no-op for an old settings file.")
+
+# The shim of a legacy hook path by suffix. It runs the named hook as a settings file that names
+# the hook runs it: with the event of the payload as its argument and the payload on stdin.
+PY_SHIM = """\
+#!/usr/bin/env python3
+# @NOTE@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).absolute().parents[@DEPTH@]
+payload = sys.stdin.buffer.read()
+try:
+    event = str(json.loads(payload)["hook_event_name"])
+except (ValueError, TypeError, KeyError) as error:
+    sys.exit(f"@REL@: the payload holds no hook_event_name ({error!r}), so @HOOK@ did not run")
+done = subprocess.run([@INTERPRETER@, str(ROOT / @SCRIPT@), event], input=payload, check=False)
+sys.exit(done.returncode)
+"""
+SH_SHIM = """\
+#!/usr/bin/env bash
+# @NOTE@
+set -u
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")@UP@" && pwd)
+payload=$(cat; printf x)
+payload=${payload%x}
+read_event='import json, sys; print(json.load(sys.stdin)["hook_event_name"])'
+event=$(printf '%s' "$payload" | python3 -c "$read_event" 2>/dev/null) || {
+  echo "@REL@: the payload holds no hook_event_name, so @HOOK@ did not run" >&2
+  exit 1
+}
+printf '%s' "$payload" | @INTERPRETER@ "$root/@SCRIPT@" "$event"
+"""
+# Dynamic imports and `process.argv`, so one body runs as a CommonJS and as an ES module.
+NODE_SHIM = """\
+#!/usr/bin/env node
+// @NOTE@
+const parts = [import("node:fs"), import("node:path"), import("node:child_process")];
+Promise.all(parts).then(([fs, path, child]) => {
+  const payload = fs.readFileSync(0);
+  let event = null;
+  try {
+    event = JSON.parse(payload.toString("utf8")).hook_event_name;
+  } catch (error) {
+    console.error(`@REL@: the payload is no JSON (${error.message})`);
+  }
+  if (typeof event !== "string") {
+    console.error("@REL@: the payload holds no hook_event_name, so @HOOK@ did not run");
+    process.exit(1);
+  }
+  const root = path.resolve(path.dirname(process.argv[1]), @UP_JS@);
+  const done = child.spawnSync(@INTERPRETER@, [path.join(root, @SCRIPT@), event], {
+    input: payload,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  if (done.error) {
+    console.error(`@REL@: ${done.error.message}, so @HOOK@ did not run`);
+    process.exit(1);
+  }
+  process.exit(done.status === null ? 1 : done.status);
+});
+"""
+
+
+def legacy_hooks(cfg: Config) -> dict[str, str]:
+    """`[harness.legacyHooks]`: a hook id, or "" for a no-op, by a path from the project root."""
+    value = cfg.get(LEGACY_KEY)
+    if not isinstance(value, Mapping):
+        raise HarnessError(f'config key {LEGACY_KEY} must be a table of "<path>" = "<hook id>"')
+    for rel, hook in value.items():
+        if not isinstance(hook, str):
+            raise HarnessError(
+                f'config key {LEGACY_KEY} "{rel}" must be a hook id or "", not {hook!r}'
+            )
+        pure = PurePosixPath(rel)
+        plain = registry.SAFE_FOLDER.fullmatch(rel) and pure.as_posix() == rel
+        if not plain or pure.is_absolute() or ".." in pure.parts:
+            raise HarnessError(
+                f'config key {LEGACY_KEY} names "{rel}", which is no plain path inside the'
+                " project; write it from the project root with A-Z, a-z, 0-9, '.', '_', '/'"
+                " and '-', and with no leading /, no .. and no ./"
+            )
+        if pure.suffix not in RETIRED_BODIES:
+            raise HarnessError(
+                f'config key {LEGACY_KEY} names "{rel}", which has no hook suffix; use one of'
+                f" {', '.join(RETIRED_BODIES)}"
+            )
+    return dict(value)
+
+
+def shim_body(rel: str, hook: PlannedHook | None) -> str:
+    """The file at the legacy path `rel`: a shim that runs `hook`, or a no-op without one."""
+    suffix = PurePosixPath(rel).suffix
+    if hook is None:
+        return LEGACY_NO_OPS[suffix]
+    depth = len(PurePosixPath(rel).parts) - 1
+    fields = {
+        "@NOTE@": f"{LEGACY_NOTE} ah install writes this shim: it runs the hook {hook.id}.",
+        "@DEPTH@": str(depth),
+        "@UP@": "/.." * depth,
+        "@UP_JS@": json.dumps("/".join([".."] * depth) or "."),
+        "@REL@": rel,
+        "@HOOK@": f"the hook {hook.id}",
+        "@INTERPRETER@": interpreter_for(hook.script),
+        "@SCRIPT@": hook.script,
+    }
+    if suffix in (".sh", ".bash"):
+        template = SH_SHIM
+    else:
+        template = PY_SHIM if suffix == ".py" else NODE_SHIM
+        # A JSON string is a string literal of Python and of JavaScript alike.
+        for key in ("@INTERPRETER@", "@SCRIPT@"):
+            fields[key] = json.dumps(fields[key])
+    for key, text in fields.items():
+        template = template.replace(key, text)
+    return template
+
+
+def legacy_contents(
+    legacy: Mapping[str, str], plan: Plan, written: Collection[str]
+) -> dict[str, Content]:
+    """The shim or no-op of each legacy path. `written` holds every other path of the install.
+
+    A path that the install writes or a folder that it owns, and a hook id that the plan does not
+    hold, fail.
+    """
+    hooks = {h.id: h for h in plan.hooks}
+    owned = (ENGINE_DIR, RULE_DIR, GITHOOK_DIR, registry.LINK_DIR, *(s.target for s in plan.skills))
+    out: dict[str, Content] = {}
+    for rel, name in legacy.items():
+        if rel in written or any(rel.startswith(f"{folder}/") for folder in owned):
+            raise HarnessError(
+                f'config key {LEGACY_KEY} names "{rel}", a path that ah install writes itself;'
+                " name an old hook path of the project"
+            )
+        if name and name not in hooks:
+            raise HarnessError(
+                f'config key {LEGACY_KEY} "{rel}" names the hook {name}, which the install plan'
+                f" does not hold; the hooks are: {', '.join(hooks)}"
+            )
+        out[rel] = Content(shim_body(rel, hooks.get(name)).encode(), True)
+    return out
+
+
+def _drop_legacy(
+    root: Path, legacy: Mapping[str, str], previous: Lock | None, out: Out
+) -> tuple[int, Lock | None]:
+    """Remove each legacy path of `previous` that `legacy` no longer names, when the file is still
+    the one that the lock hashed. Returns the changes and `previous` without those paths."""
+    if previous is None:
+        return 0, None
+    dropped = [rel for rel in sorted(previous.legacy) if rel not in legacy]
+    changes = 0
+    for rel in dropped:
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            continue
+        if sha256(path.read_bytes()) == previous.files.get(rel):
+            remove(root, rel)
+            out(f"removed {rel}")
+            changes += 1
+        else:
+            out(f"kept {rel}: it changed after the install, so it is no shim of {LEGACY_KEY}")
+    files = {rel: digest for rel, digest in previous.files.items() if rel not in dropped}
+    return changes, dataclasses.replace(previous, files=files)
+
+
+def legacy_lines(root: Path) -> list[str]:
+    """One line per legacy path of the lock that no settings file of the checkout or of its
+    worktrees names."""
+    lock = require_lock(root)
+    settings = [root / registry.SETTINGS_FILE]
+    settings += sorted((root / ".claude" / "worktrees").glob(f"*/{registry.SETTINGS_FILE}"))
+    texts = [path.read_text(encoding="utf-8") for path in settings if path.is_file()]
+    lines = []
+    for rel in sorted(lock.legacy):
+        # The path alone or at the end of a longer path, such as `"$CLAUDE_PROJECT_DIR"/<rel>` or
+        # an absolute one. A match too many keeps the entry, which is the safe side.
+        word = re.compile(r"(?<![\w.-])" + re.escape(rel) + r"(?![\w./-])")
+        if not any(word.search(text) for text in texts):
+            lines.append(f"legacy hook {rel} is named by no settings file")
+    return lines
+
+
 def install_project(
     root: Path,
     cfg: Config,
@@ -539,6 +739,7 @@ def install_project(
     mode, cap = global_hooks(cfg), rule_cap(cfg)
     # Read before the first write, so another value refuses the install with no file written.
     cfg.get("harness.agentsSkills")
+    legacy = legacy_hooks(cfg)
     files = merge(
         engine_files(package_root, ENGINE_PARTS),
         plan.files,
@@ -556,9 +757,14 @@ def install_project(
     retired, retiring = retired_hooks(root, called, previous, contents)
     # A retired hook is a locked file like every other one from here on.
     contents.update(retired_contents(retired, previous))
+    fixed = (*HOOK_FILES, registry.AGENTS_FILE, registry.GITIGNORE_FILE, CONFIG_FILE.as_posix())
+    shims = legacy_contents(legacy, plan, {*contents, *fixed, LOCK_FILE})
     changes = _take_over(root, project_copies(root, contents, previous, plan), replace, out)
+    # The config table is the consent to write over the old hook file at each legacy path.
+    contents.update(shims)
     changes += _retire(root, contents, retiring, out)
-    changes += apply_files(root, contents, previous, out)
+    dropped, kept = _drop_legacy(root, legacy, previous, out)
+    changes += dropped + apply_files(root, contents, kept, out)
 
     regs = registries(root, cfg, plan, previous)
     for rel in sorted(set(previous.links) - set(regs.links) if previous else ()):
@@ -596,6 +802,8 @@ def install_project(
         adapters=adapter_hashes(root, plan),
         scoped=scoped_hashes(cfg, plan),
         retired=retired,
+        legacy=legacy,
+        always_loaded=always_loaded(root)[2],
     )
     if write_text(root, LOCK_FILE, lock.to_text(), lambda _line: None):
         changes += 1
@@ -604,7 +812,7 @@ def install_project(
         out(line)
     if retiring:
         out(retired_hooks_line(retiring))
-    out(always_loaded_line(root, cap))
+    out(always_loaded_line(root, cap, previous.always_loaded if previous else None))
     out(
         f"ah install: {len(plan.hooks)} hooks, {len(plan.rules)} rules, {len(plan.skills)} skills,"
         f" {len(plan.githooks)} git hooks; "
@@ -756,25 +964,28 @@ def project_rule_sizes(root: Path) -> list[tuple[str, int, int]]:
     return [_size(root, rel) for rel in own]
 
 
-def always_loaded(root: Path) -> tuple[int, int]:
-    """The count and the characters of the rule files that Claude Code loads in every session:
-    each `.md` file under `.claude/rules/` whose front matter holds no `paths:` key."""
+def always_loaded(root: Path) -> tuple[int, int, int]:
+    """The count, the characters and the bytes of the rule files that Claude Code loads in every
+    session: each `.md` file under `.claude/rules/` whose front matter holds no `paths:` key."""
     folder = root / PROJECT_RULE_DIR
-    files = chars = 0
+    files = chars = size = 0
     for path in sorted(folder.rglob("*.md")) if folder.is_dir() else []:
         if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8")
-        found = FRONT_MATTER.match(text)
-        if found and any(line.startswith("paths:") for line in found.group(0).split("\n")):
-            continue
-        files, chars = files + 1, chars + len(text)
-    return files, chars
+        data = path.read_bytes()
+        text = data.decode("utf-8")
+        if is_always_loaded(text):
+            files, chars, size = files + 1, chars + len(text), size + len(data)
+    return files, chars, size
 
 
-def always_loaded_line(root: Path, cap: int) -> str:
-    files, chars = always_loaded(root)
+def always_loaded_line(root: Path, cap: int, since: int | None = None) -> str:
+    """The size line of the always-loaded rules. `since` is the byte total of the last install:
+    a change against it shows in the line."""
+    files, chars, size = always_loaded(root)
     line = f"always-loaded rules: {files} files {chars} chars"
+    if since is not None and size != since:
+        line = f"{line} ({size - since:+d} since the last install)"
     if cap == 0:
         return line
     return f"{line}, over the cap {cap}" if chars > cap else f"{line}, cap {cap}"
@@ -823,6 +1034,7 @@ def check_project(root: Path, cfg: Config, *, git_config: bool = True) -> list[t
     recorded = (
         (adapter_hashes(root, plan), lock.adapters),
         (scoped_hashes(cfg, plan), lock.scoped),
+        (legacy_hooks(cfg), lock.legacy),
     )
     for now, then in recorded:
         for rel in sorted(set(now) | set(then)):

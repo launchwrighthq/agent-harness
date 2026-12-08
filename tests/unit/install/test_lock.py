@@ -103,6 +103,36 @@ def test_writes_the_retired_table_only_when_it_holds_a_hook(tmp_path: Path) -> N
     assert read.retired == {"eng/hooks/old.py": "1.4.2"}
 
 
+def test_reads_back_the_legacy_table_and_the_always_loaded_total(tmp_path: Path) -> None:
+    lock = Lock(
+        version="1",
+        mode="project",
+        legacy={".claude/hooks/old.py": "guard", ".claude/hooks/gone.sh": ""},
+        always_loaded=15257,
+    )
+    (tmp_path / "lock.json").write_text(lock.to_text())
+
+    assert read_lock(tmp_path / "lock.json") == lock
+    assert '"legacy"' not in Lock(version="1", mode="project").to_text()
+
+
+def test_reads_a_lock_with_no_legacy_table_and_no_always_loaded_total(tmp_path: Path) -> None:
+    (tmp_path / "lock.json").write_text('{"version": "0.7.0", "mode": "project", "files": {}}')
+
+    read = read_lock(tmp_path / "lock.json")
+
+    assert read is not None
+    assert (read.legacy, read.always_loaded) == ({}, None)
+    assert '"alwaysLoaded"' not in read.to_text()
+
+
+def test_refuses_an_always_loaded_total_that_is_no_count(tmp_path: Path) -> None:
+    (tmp_path / "lock.json").write_text('{"files": {}, "alwaysLoaded": "many"}')
+
+    with pytest.raises(HarnessError, match="holds alwaysLoaded 'many', which is no byte count"):
+        read_lock(tmp_path / "lock.json")
+
+
 @pytest.mark.parametrize(
     ("retired_at", "current", "expired"),
     [

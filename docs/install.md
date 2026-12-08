@@ -12,7 +12,8 @@ a fact in `.agents/harness.toml`, never in an installed file.
 | `ah install --global [--from <package root>]` | Installs the engine and the skills into `~/.claude`. No hook, no rule, no registry and no git hook. |
 | `ah check [--global] [--no-git-config]` | Exits 1 and prints `<path> <kind>` for each part that differs. Also exits 1 when the always-loaded rules are over `harness.rules.maxChars`. Exits 0 when every part matches. `--no-git-config` skips the two settings of the repository config (see "The check"). |
 | `ah rules` | Prints each installed rule and each project rule of `.claude/rules/` with its line count and character count, a subtotal per group, the total, then the size of the always-loaded rules. |
-| `ah selftest` | Runs every fixture of every enabled hook of the installed manifests, for Claude Code and through the Codex adapter. |
+| `ah rules --diff <ref>` | In the agent-harness repository: prints the byte change of each always-loaded package rule between the git ref `<ref>` and the tree, then the total (see "Rule size change"). |
+| `ah selftest [--no-git-config]` | Runs every fixture of every enabled hook of the installed manifests, for Claude Code and through the Codex adapter. `--no-git-config` skips the two git settings and the global-hooks runs (see "The selftest"). |
 | `ah lint <path ...>` | Prints `file:line:col rule message` for each banned word, banned filler or em dash in Markdown, in code comments and in Python docstrings. Exits 1 on a finding. |
 | `ah lint --changed` | Runs every lint rule, the spec references of `lint.commentPatterns` and the history of `lint.historyPatterns` included, on the lines that are new or changed since the base branch. The files are the tracked files that differ from the commit where HEAD left the base branch, and the untracked files. Exits 1 on a finding. |
 | `ah lint --refs <path ...>` | Prints each spec reference and each history phrase in the comments and docstrings of the named files and folders, on every line. A sweep before a cleanup. Exits 1 on a finding. |
@@ -31,7 +32,8 @@ another root, for a project in a subfolder of a larger repository. `install`, `c
 |---|---|
 | `.claude/agent-harness/` | The engine: `bin/`, `src/`, `hooks/`, `tools/`, `codex/` and `harness.toml` of the package. Also the source of every rule, skill and git hook of the package: `rules/`, `skills/` and `githooks/`. No client loads a file from these three folders. |
 | `.claude/agent-harness/manifests/<name>/` | The copy of each extra manifest and of its hook and tool files. |
-| `.claude/agent-harness/lock.json` | The package version, the installed manifests, a sha256 per file, the executable files, the skills and the skill links. It also holds a sha256 per rule adapter, the table `scoped` when the config gives a rule its paths or its generated line, and the table `retired` when the install keeps a retired hook. |
+| `.claude/agent-harness/lock.json` | The package version, the installed manifests, a sha256 per file, the executable files, the skills and the skill links. It also holds a sha256 per rule adapter, the table `scoped` when the config gives a rule its paths or its generated line, the table `retired` when the install keeps a retired hook, the table `legacy` when the config names a legacy hook path, and `alwaysLoaded`, the byte total of the always-loaded rules. |
+| `<path>` of `[harness.legacyHooks]` | A shim that runs a harness hook, or a no-op, at each old hook path of the project (see "Legacy hook paths"). |
 | `.claude/skills/<id>/` | Every file of each enabled skill. |
 | `.claude/rules/lw/<file>` | Each enabled rule. A rule with `paths` gets a `paths:` front matter block. `[harness.rules.paths]` replaces the paths of a rule. |
 | `.githooks/<name>` | The git hook dispatcher, one copy per client-side hook name (see "Git hooks" in `docs/hooks.md`). `.githooks/harness/` holds each enabled git hook and its files. `core.hooksPath` of the repository config becomes the absolute path of `.githooks/` in the main checkout when it is unset or the relative `.githooks`. `receive.denyCurrentBranch` becomes `updateInstead` when it is unset, so the `lw-land` push updates the base checkout. The git config key `harness.globalHooks` gets the value of `harness.githooks.global`. |
@@ -67,6 +69,42 @@ A session that does not restart runs the no-op in place of the new hook, so rest
 | Lockfile | The table `retired` maps each path to the package version that retired it. `files` holds the sha256 of the no-op, so `ah check` reports an edit as `edited` and a deletion as `missing`. |
 | Lifetime | A hook retired by version X.Y stays through every X.Y and X.(Y+1) install. The first install by a later release line, or by another major version, removes it and prints `removed <path>`. |
 | The hook returns | When a later install holds a file at the path again, that file replaces the no-op and the path leaves `retired`. |
+
+## Legacy hook paths
+
+A project can have its own old hook scripts, for example `.claude/hooks/workspace-guard.py` from
+before it used the harness. An old worktree keeps a `.claude/settings.json` that still calls
+them. `[harness.legacyHooks]` keeps each such path alive:
+
+```toml
+[harness.legacyHooks]
+".claude/hooks/workspace-guard.py" = "workspace-guard"
+".claude/hooks/old-guard.sh" = ""
+```
+
+Each key is a path from the project root. Each value is the id of a hook of the install plan, or
+`""`. `ah install` writes a file at each path, executable, in the language of its suffix:
+
+| Value | File |
+|---|---|
+| A hook id | A shim. It reads the payload from stdin and takes its `hook_event_name`. Then it runs the installed hook as `.claude/settings.json` runs it: the interpreter of the hook script, the script, the event as the argument, and the same payload on stdin. Its exit code, stdout and stderr are those of the hook. A payload with no `hook_event_name` exits 1 with a message, which the client shows as a hook error. |
+| `""` | A no-op that exits 0 and prints nothing, as a retired hook does. |
+
+The shim passes the event of the payload, so a hook that does not handle that event answers as
+it does to a settings file that names it directly. The suffixes are those of a retired hook:
+`.py`, `.sh`, `.bash`, `.js`, `.mjs` and `.cjs`. A `.sh` shim needs `python3` to read the event.
+A `.js`, `.mjs` or `.cjs` shim needs `node`, and runs as a CommonJS and as an ES module.
+
+| Fact | Value |
+|---|---|
+| Errors | Each of these fails `ah install` and `ah check` at exit 1 and names the key: a value that is no string, a path that is absolute or holds `..`, a path that does not start at the root (`./x.py`), a character outside `A-Z`, `a-z`, `0-9`, `.`, `_`, `/` and `-`, and a suffix outside the list. `ah install` also refuses a path that it writes itself or that is in a folder it owns (`.claude/agent-harness/`, `.claude/rules/lw/`, `.githooks/`, `.agents/skills/` and an installed skill), and a hook id that the install plan does not hold. It refuses before it writes a file. |
+| The old file | The install writes over the file that the path holds. The table is the consent. |
+| Lockfile | The table `legacy` maps each path to its hook id, or `""`. `files` holds the sha256 of each shim, so `ah check` reports an edit as `edited` and a deletion as `missing`. A change of the table that no install followed is `stale`. |
+| Removal | The next install deletes a path that the table no longer names and prints `removed <path>`, when the file still has the sha256 of the lock. A file that changed stays, with the line `kept <path>: it changed after the install, so it is no shim of harness.legacyHooks`. |
+| `ah check` | Prints `legacy hook <path> is named by no settings file` for each path that no `.claude/settings.json` of the checkout or of `.claude/worktrees/*/` names. The line is information only: it changes no exit code. Then the path can leave the table. |
+
+A settings file names a path when the path is a word of its text, alone or after
+`$CLAUDE_PROJECT_DIR/`, `${CLAUDE_PROJECT_DIR}/` or `./`.
 
 ## Install from the installed copy
 
@@ -169,6 +207,18 @@ equal to the cap is under the cap.
 | `ah install --project` | The line before the final `ah install:` line. |
 | `ah check` | After the information lines, before the lines of the parts that differ. `ah check --global` does not print it. |
 
+`ah install --project` records the byte total of the always-loaded rules in the lockfile as
+`alwaysLoaded`. When the next install finds another total, its line shows the change in bytes,
+with a sign, before the cap:
+
+```
+always-loaded rules: 7 files 15793 chars (+536 since the last install)
+always-loaded rules: 7 files 15257 chars (-536 since the last install), cap 16000
+```
+
+An install with the same total, and an install over a lockfile with no `alwaysLoaded` (a
+lockfile of 0.7.0 or older), print the line with no change.
+
 `harness.rules.maxChars` is a cap in characters. The default `0` is no cap. With a cap,
 `ah check` exits 1 when the size is over it and prints on stderr:
 
@@ -213,6 +263,29 @@ needs it and Codex reads it from the `AGENTS.md` table. Its `agentsCovers` is `e
 the table tells Codex to read it before each change. An upgrade from 0.2.11 writes
 `.claude/rules/lw/codex.md` and the `AGENTS.md` block again once. With the default config, the
 always-loaded size of the package rules is 15257 characters in 7 files.
+
+## Rule size change
+
+`ah rules --diff <ref>` runs in the agent-harness repository. It reads `harness.toml` and each
+rule file at the git ref `<ref>` (`git show`) and in the tree. A rule counts when a default
+install loads it in every session: it is on by default, its manifest entry has no `paths`, and
+its front matter holds no `paths:` key. The size is the byte length of the file. The command
+prints one line per such rule whose size changed, then the total:
+
+```
+operator-report.md +536 bytes
+always-loaded rules: +536 bytes against v0.5.1
+```
+
+A rule that only one side holds counts as 0 bytes on the other side. A ref that git does not know
+exits 2 with `ah rules: git knows no ref <ref> in <root>`. A folder with no `harness.toml` exits
+1. The installed size in a project can differ by a few bytes from the package size, because a
+project install adds its own front matter, adapter notes and generated lines.
+
+Each release note of agent-harness carries the total line. Before the release commit, run
+`python3 bin/ah rules --diff <previous tag>` in the release worktree and copy the line
+`always-loaded rules: <change> bytes against <previous tag>` into the note. A consumer then sees
+the cost of the release before the bump, and `ah install` prints the same change after it.
 
 ## Hook commands
 
@@ -408,6 +481,12 @@ with `git` in the client column, and they count in the last line
 `ah selftest: N of N fixture runs pass`. The case proves that the dispatcher follows
 `harness.githooks.global` (see "Git hooks" in `docs/hooks.md`).
 
+`ah selftest --no-git-config` is for a fresh clone in CI, which holds neither git setting of the
+install. Its install check skips `core.hooksPath` and `harness.globalHooks`, as
+`ah check --no-git-config` does. The `global-hooks` runs show as skipped, with the detail
+`skipped: --no-git-config`. Every other fixture run is the same, and the last line counts only
+the runs that ran. Another argument exits 2 with the usage line.
+
 ## The global install
 
 `ah install --global` writes `~/.claude/agent-harness/` (`bin/`, `src/`, `tools/`,
@@ -489,6 +568,7 @@ The installer reads these keys of `[harness]` in `.agents/harness.toml`:
 | `agentsSkills` | `"all"` | `"all"` or `"harness"`. Which skills the `AGENTS.md` block lists. `"all"` lists the skills of the manifests and the project skills. `"harness"` lists only the skills of the manifests. The `.agents/skills/` links cover every skill with both values. Another value fails the install and the check. |
 | `rules.maxChars` | `0` | A cap in characters on the always-loaded rules. `0` is no cap. `ah check` exits 1 over the cap. |
 | `rules.paths` | `{}` | Per rule id, the globs of the `paths:` block of the installed rule, in place of the paths of the manifest. |
+| `legacyHooks` | `{}` | Per old hook path of the project, from the root, the id of the harness hook that its shim runs, or `""` for a no-op. See "Legacy hook paths". |
 | `githooks.global` | `"run"` | `"run"` or `"skip"`. The install writes it to the git config key `harness.globalHooks`, which the git hook dispatcher reads. |
 | `plainEnvFiles` | `[]` | Env files that an agent may read, each as one exact file name. An entry with `*` or `?`, and an entry that a pattern of `guardedFiles` or `secretFiles` matches, fails the install and the check. A list that is not empty adds one line to the installed `secrets` rule. |
 | `lint.words`, `lint.allow` | `[]` | More banned words for `ah lint`, and words that this project allows. An allowed word is also never a spec reference, for example `allow = ["R2", "D1"]` for the storage products of those names. |

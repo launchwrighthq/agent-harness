@@ -208,6 +208,18 @@ def test_refuses_an_agents_skills_mode_other_than_all_and_harness(tmp_path: Path
     )
 
 
+def test_writes_no_legacy_hook_shim_by_default(tmp_path: Path) -> None:
+    assert config.get("harness.legacyHooks", tmp_path) == {}
+
+
+def test_reads_the_legacy_hook_table_from_the_file(tmp_path: Path) -> None:
+    write_config(tmp_path, '[harness.legacyHooks]\n".claude/hooks/old.py" = "workspace-guard"\n')
+
+    assert config.get("harness.legacyHooks", tmp_path) == {
+        ".claude/hooks/old.py": "workspace-guard"
+    }
+
+
 def test_keeps_the_worktree_of_a_landing_and_the_worktree_sweep_off_by_default(
     tmp_path: Path,
 ) -> None:

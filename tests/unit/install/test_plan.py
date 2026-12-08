@@ -3,7 +3,13 @@ from pathlib import Path
 import pytest
 
 from agent_harness import HarnessError
-from agent_harness.install.plan import PlannedFile, build_plan, interpreter_for
+from agent_harness.install.plan import (
+    PlannedFile,
+    always_loaded_rules,
+    build_plan,
+    interpreter_for,
+    is_always_loaded,
+)
 from agent_harness.manifest import Manifest, parse_manifest
 
 PACKAGE = """
@@ -157,3 +163,48 @@ def test_refuses_paths_for_an_id_that_is_no_rule(tmp_path: Path) -> None:
 
     with pytest.raises(HarnessError, match="names lw-demo, which no manifest defines as a rule"):
         build_plan([package], rule_paths={"lw-demo": ["web/**"]})
+
+
+def test_finds_a_rule_always_loaded_when_its_front_matter_holds_no_paths_key() -> None:
+    assert is_always_loaded("# Rule\n")
+    assert is_always_loaded("---\ntitle: Rule\n---\n# Rule\n")
+    assert not is_always_loaded('---\npaths:\n  - "docs/**"\n---\n# Rule\n')
+
+
+RULES = """
+[[rule]]
+id = "plain"
+summary = "s"
+file = "rules/plain.md"
+
+[[rule]]
+id = "front"
+summary = "s"
+file = "rules/front.md"
+
+[[rule]]
+id = "scoped"
+summary = "s"
+file = "rules/scoped.md"
+paths = ["docs/**"]
+
+[[rule]]
+id = "off"
+summary = "s"
+file = "rules/off.md"
+default = "off"
+"""
+
+
+def test_sizes_only_the_rules_that_a_default_install_loads_in_every_session(
+    tmp_path: Path,
+) -> None:
+    package = manifest(tmp_path, "agent-harness", RULES, extra=False)
+    texts = {
+        "rules/plain.md": "# Plain é\n".encode(),
+        "rules/front.md": b'---\npaths:\n  - "x/**"\n---\n# Front\n',
+    }
+
+    sizes = always_loaded_rules(package, lambda rel: texts.get(rel, b"# Other\n"))
+
+    assert sizes == {"plain.md": 11}

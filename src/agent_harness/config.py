@@ -156,6 +156,8 @@ SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "githooks": {"global": "run"},
         # `maxChars`: a cap on the always-loaded rule text, 0 for none. `paths`: globs per rule id.
         "rules": {"maxChars": 0, "paths": {}},
+        # An old hook path of the project, from the root, to the hook its shim runs, "" for a no-op.
+        "legacyHooks": {},
         "disable": [],
         "enable": [],
         # Extra manifests of the project, relative to the root. `ah install` adds `--manifest`.

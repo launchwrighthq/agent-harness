@@ -5,11 +5,13 @@
 `ah check [--global] [--no-git-config]`
 `ah rules`: each installed rule and each project rule of `.claude/rules/`, with subtotals and the
 always-loaded size
+`ah rules --diff <ref>`: the byte change of each always-loaded package rule against a git ref
 """
 
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -108,6 +110,7 @@ def check(argv: list[str]) -> int:
         always_loaded_line,
         check_project,
         duplicate_lines,
+        legacy_lines,
         machine_paths,
         over_cap,
         project_hooks,
@@ -135,9 +138,10 @@ def check(argv: list[str]) -> int:
         cap = rule_cap(cfg)
         diffs = check_project(root, cfg, git_config=args.git_config)
         again, prefix = "ah install --project", ""
-        # Information only: a project hook, a likely duplicate or a machine path changes no
-        # exit code.
-        for line in [*project_hooks(root), *duplicate_lines(root, cfg), *machine_paths(cfg)]:
+        # Information only: a project hook, a likely duplicate, a machine path or a legacy hook
+        # path that no settings file names changes no exit code.
+        found = [*project_hooks(root), *duplicate_lines(root, cfg), *machine_paths(cfg)]
+        for line in [*found, *legacy_lines(root)]:
             print(line)
         print(always_loaded_line(root, cap))
         over = over_cap(root, cap)
@@ -166,14 +170,27 @@ def rules(argv: list[str]) -> int:
         rule_sizes,
     )
 
-    argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         prog="ah rules",
         description=(
             "Print each installed rule and each project rule of .claude/rules/ with its line"
             " count and character count, then the size of the rules that load in every session."
         ),
-    ).parse_args(argv)
+    )
+    parser.add_argument(
+        "--diff",
+        metavar="REF",
+        help=(
+            "in the agent-harness repository: print the byte change of each always-loaded rule"
+            " of the package between the git ref REF and the tree, then the total. An installed"
+            " rule can differ by a few bytes, because a project install adds its own front"
+            " matter, adapter notes and generated lines"
+        ),
+    )
+    args = parser.parse_args(argv)
     root = config.find_root()
+    if args.diff is not None:
+        return _rule_diff(root, args.diff)
     sizes, own = rule_sizes(root), project_rule_sizes(root)
     for label, group in (("harness", sizes), ("project", own)):
         for rel, lines, chars in group:
@@ -187,4 +204,54 @@ def rules(argv: list[str]) -> int:
     both = [*sizes, *own]
     print(f"total {sum(s[1] for s in both)} lines {sum(s[2] for s in both)} chars")
     print(always_loaded_line(root, rule_cap(config.load(root))))
+    return 0
+
+
+def _git_show(root: Path, ref: str, rel: str) -> bytes:
+    from agent_harness import HarnessError
+
+    done = subprocess.run(
+        ["git", "-C", str(root), "show", f"{ref}:{rel}"], capture_output=True, check=False
+    )
+    if done.returncode != 0:
+        raise HarnessError(f"git show {ref}:{rel} failed: {done.stderr.decode().strip()}")
+    return done.stdout
+
+
+def _rule_diff(root: Path, ref: str) -> int:
+    """Print the byte change of each always-loaded package rule between `ref` and the tree."""
+    from agent_harness import HarnessError
+    from agent_harness.install.plan import MANIFEST_FILE, PACKAGE_NAME, always_loaded_rules
+    from agent_harness.manifest import parse_manifest, read_manifest
+
+    known = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    if known.returncode != 0:
+        print(f"ah rules: git knows no ref {ref} in {root}", file=sys.stderr)
+        return 2
+    manifest = root / MANIFEST_FILE
+    if not manifest.is_file():
+        raise HarnessError(
+            f"{root} has no {MANIFEST_FILE}; run ah rules --diff in the agent-harness repository"
+        )
+    then = parse_manifest(
+        _git_show(root, ref, MANIFEST_FILE).decode("utf-8"),
+        name=PACKAGE_NAME,
+        dir=root,
+        file=Path(f"{ref}:{MANIFEST_FILE}"),
+        extra=False,
+        check_files=False,
+    )
+    before = always_loaded_rules(then, lambda rel: _git_show(root, ref, rel))
+    now = read_manifest(manifest, name=PACKAGE_NAME, extra=False)
+    after = always_loaded_rules(now, lambda rel: (root / rel).read_bytes())
+    for name in sorted(set(before) | set(after)):
+        change = after.get(name, 0) - before.get(name, 0)
+        if change:
+            print(f"{name} {change:+d} bytes")
+    total = sum(after.values()) - sum(before.values())
+    print(f"always-loaded rules: {total:+d} bytes against {ref}")
     return 0

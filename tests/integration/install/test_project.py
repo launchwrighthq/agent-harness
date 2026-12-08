@@ -1638,3 +1638,285 @@ def test_names_an_edited_file_in_the_check_that_skips_the_git_settings(
 
     assert checked.returncode == 1
     assert checked.stdout.splitlines() == [ALWAYS, ".claude/skills/lw-demo/SKILL.md edited"]
+
+
+def grow_plain_rule(package: Path, size: int) -> None:
+    rule = package / "rules/plain.md"
+    rule.write_text(rule.read_text() + "x" * (size - 1) + "\n")
+
+
+def test_prints_the_always_loaded_change_since_the_last_install(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+    grow_plain_rule(package, 5)
+    grown = ah("install", "--project", FROM, str(package))
+    recorded = read_json(repo / LOCK)["alwaysLoaded"]
+    (package / "rules/plain.md").write_text("# Plain rule\n")
+    shrunk = ah("install", "--project", FROM, str(package))
+    same = ah("install", "--project", FROM, str(package))
+
+    assert grown.returncode == 0, grown.stderr
+    assert grown.stdout.splitlines()[-2] == (
+        "always-loaded rules: 1 files 18 chars (+5 since the last install)"
+    )
+    assert recorded == 18
+    assert shrunk.stdout.splitlines()[-2] == f"{ALWAYS} (-5 since the last install)"
+    assert same.stdout.splitlines()[-2] == ALWAYS
+    assert same.stdout.splitlines()[-1].endswith("nothing changed")
+
+
+def test_prints_no_always_loaded_change_after_a_lockfile_with_no_record(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    ah("install", "--project", FROM, str(package))
+    lock = read_json(repo / LOCK)
+    del lock["alwaysLoaded"]
+    (repo / LOCK).write_text(json.dumps(lock, indent=2) + "\n")
+    grow_plain_rule(package, 5)
+
+    done = ah("install", "--project", FROM, str(package))
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-2] == "always-loaded rules: 1 files 18 chars"
+    assert read_json(repo / LOCK)["alwaysLoaded"] == 18
+
+
+ECHO_HOOKS = """
+[[hook]]
+id = "echo-event"
+summary = "Print the event argument and the payload, then exit 3"
+events = ["PostToolUse"]
+matcher = "Write"
+script = "hooks/echo_event.py"
+
+[[hook]]
+id = "echo-sh"
+summary = "Print the event argument and the payload, then exit 4"
+events = ["PostToolUse"]
+matcher = "Write"
+script = "hooks/echo_sh.sh"
+"""
+ECHO_PY = """\
+import json, sys
+print(json.dumps({"argv": sys.argv[1:], "payload": json.loads(sys.stdin.read())}))
+sys.exit(3)
+"""
+ECHO_SH = 'payload=$(cat)\nprintf "%s %s\\n" "$1" "$payload"\nexit 4\n'
+LEGACY = """\
+[harness.legacyHooks]
+".claude/hooks/old.sh" = "echo-event"
+".claude/hooks/old.py" = "echo-sh"
+"hooks/guard.py" = "rm-guard"
+".claude/hooks/gone.py" = ""
+".claude/hooks/gone.sh" = ""
+"""
+LEGACY_PATHS = (
+    ".claude/hooks/gone.py",
+    ".claude/hooks/gone.sh",
+    ".claude/hooks/old.py",
+    ".claude/hooks/old.sh",
+    "hooks/guard.py",
+)
+POST_WRITE = {"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {}}
+
+
+def install_legacy(repo: Path, package: Path, ah: Ah, config_text: str = LEGACY) -> str:
+    """Add the echo hooks to the package and install it with `config_text`. Returns the output."""
+    (package / "hooks/echo_event.py").write_text(ECHO_PY)
+    (package / "hooks/echo_sh.sh").write_text(ECHO_SH)
+    manifest = package / "harness.toml"
+    manifest.write_text(manifest.read_text() + ECHO_HOOKS)
+    write_config(repo, config_text)
+    done = ah("install", "--project", FROM, str(package))
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def run_file(repo: Path, rel: str, payload: dict[str, Any]) -> tuple[int, str, str]:
+    """Run the file at `rel` as a settings command runs it: the interpreter of its suffix."""
+    programs = {".py": sys.executable, ".sh": "bash", ".mjs": "node", ".cjs": "node"}
+    done = subprocess.run(
+        [programs[Path(rel).suffix], str(repo / rel)],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, done.stdout, done.stderr
+
+
+def test_writes_a_shim_that_runs_the_named_hook_with_the_event_of_the_payload(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    out = install_legacy(repo, package, ah)
+
+    by_sh = run_file(repo, ".claude/hooks/old.sh", POST_WRITE)
+    by_py = run_file(repo, ".claude/hooks/old.py", POST_WRITE)
+
+    assert [f"wrote {rel}" in out.splitlines() for rel in LEGACY_PATHS] == [True] * 5
+    assert (by_sh[0], json.loads(by_sh[1]), by_sh[2]) == (
+        3,
+        {"argv": ["PostToolUse"], "payload": POST_WRITE},
+        "",
+    )
+    assert by_py == (4, f"PostToolUse {json.dumps(POST_WRITE)}\n", "")
+    assert read_json(repo / LOCK)["legacy"] == {
+        ".claude/hooks/gone.py": "",
+        ".claude/hooks/gone.sh": "",
+        ".claude/hooks/old.py": "echo-sh",
+        ".claude/hooks/old.sh": "echo-event",
+        "hooks/guard.py": "rm-guard",
+    }
+    assert all((repo / rel).stat().st_mode & 0o100 for rel in LEGACY_PATHS)
+
+
+def test_writes_a_node_shim_that_runs_as_an_es_module_and_as_common_js(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    entries = '".claude/hooks/old.mjs" = "echo-sh"\n"old.cjs" = "echo-sh"\n'
+    install_legacy(repo, package, ah, f"[harness.legacyHooks]\n{entries}")
+
+    runs = [run_file(repo, rel, POST_WRITE) for rel in (".claude/hooks/old.mjs", "old.cjs")]
+
+    assert runs == [(4, f"PostToolUse {json.dumps(POST_WRITE)}\n", "")] * 2
+
+
+def test_runs_the_named_hook_for_an_event_it_does_not_handle_as_a_direct_call_does(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    install_legacy(repo, package, ah)
+    payload = {"hook_event_name": "Stop", "tool_input": {"command": "rm -rf build"}}
+
+    shim = run_file(repo, "hooks/guard.py", payload)
+    direct = subprocess.run(
+        [sys.executable, str(repo / ".claude/agent-harness/hooks/rm_guard.py"), "Stop"],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert shim == (direct.returncode, direct.stdout, direct.stderr)
+    assert "rm -rf is refused" in shim[1]
+
+
+def test_writes_a_no_op_for_a_legacy_path_with_no_hook(repo: Path, package: Path, ah: Ah) -> None:
+    install_legacy(repo, package, ah)
+
+    runs = [run_file(repo, rel, POST_WRITE) for rel in LEGACY_PATHS[:2]]
+
+    assert runs == [(0, "", ""), (0, "", "")]
+
+
+def test_refuses_a_shim_payload_with_no_event_name(repo: Path, package: Path, ah: Ah) -> None:
+    install_legacy(repo, package, ah)
+
+    by_py = run_file(repo, ".claude/hooks/old.py", {"tool_name": "Write"})
+    by_sh = run_file(repo, ".claude/hooks/old.sh", {"tool_name": "Write"})
+
+    assert by_py[:2] == (1, "")
+    assert "the payload holds no hook_event_name" in by_py[2]
+    assert by_sh == (
+        1,
+        "",
+        ".claude/hooks/old.sh: the payload holds no hook_event_name, so the hook echo-event did"
+        " not run\n",
+    )
+
+
+def test_names_a_legacy_path_that_no_settings_file_names_and_keeps_the_exit_code(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    install_legacy(repo, package, ah)
+    settings = read_json(repo / ".claude/settings.json")
+    command = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/old.py" PostToolUse'
+    settings["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": command}]}]
+    (repo / ".claude/settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    for name, command in (
+        ("wt", "bash hooks/guard.py"),
+        ("quoted", 'bash "$CLAUDE_PROJECT_DIR"/.claude/hooks/old.sh Stop'),
+        ("near", "bash .claude/hooks/gone.sh.bak"),
+    ):
+        group = {"hooks": [{"type": "command", "command": command}]}
+        with_project_hook(
+            repo / f".claude/worktrees/{name}/.claude/settings.json",
+            json.dumps({"hooks": {"Stop": [group]}}),
+        )
+
+    checked = ah("check")
+
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert [line for line in checked.stdout.splitlines() if line.startswith("legacy")] == [
+        "legacy hook .claude/hooks/gone.py is named by no settings file",
+        "legacy hook .claude/hooks/gone.sh is named by no settings file",
+    ]
+
+
+def test_removes_a_dropped_shim_and_keeps_one_that_changed_after_the_install(
+    repo: Path, package: Path, ah: Ah
+) -> None:
+    install_legacy(repo, package, ah)
+    (repo / ".claude/hooks/gone.py").write_text("print('own')\n")
+    write_config(repo, '[harness.legacyHooks]\n".claude/hooks/old.sh" = "echo-event"\n')
+    stale = ah("check")
+
+    done = ah("install", "--project", FROM, str(package))
+    lock = read_json(repo / LOCK)
+
+    assert stale.returncode == 1
+    assert [line for line in stale.stdout.splitlines() if line.endswith(" stale")] == [
+        ".claude/hooks/gone.py stale",
+        ".claude/hooks/gone.sh stale",
+        ".claude/hooks/old.py stale",
+        "hooks/guard.py stale",
+    ]
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert "removed .claude/hooks/old.py" in lines
+    assert "removed hooks/guard.py" in lines
+    assert (
+        "kept .claude/hooks/gone.py: it changed after the install, so it is no shim of"
+        " harness.legacyHooks"
+    ) in lines
+    assert not (repo / ".claude/hooks/old.py").exists()
+    assert not (repo / "hooks").exists()
+    assert (repo / ".claude/hooks/gone.py").read_text() == "print('own')\n"
+    assert lock["legacy"] == {".claude/hooks/old.sh": "echo-event"}
+    assert not {".claude/hooks/gone.py", ".claude/hooks/old.py"} & set(lock["files"])
+    assert ah("check").returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('"/tmp/old.py" = ""', 'names "/tmp/old.py", which is no plain path inside the project'),
+        ('"../old.py" = ""', 'names "../old.py", which is no plain path inside the project'),
+        ('"./old.py" = ""', 'names "./old.py", which is no plain path inside the project'),
+        ('"old.txt" = ""', 'names "old.txt", which has no hook suffix'),
+        ('"old.py" = 3', '"old.py" must be a hook id or "", not 3'),
+        (
+            f'"{RM_GUARD_FILE}" = ""',
+            f'names "{RM_GUARD_FILE}", a path that ah install writes itself',
+        ),
+        (
+            '".claude/rules/lw/x.sh" = ""',
+            'names ".claude/rules/lw/x.sh", a path that ah install writes itself',
+        ),
+        (
+            '"old.py" = "nope"',
+            '"old.py" names the hook nope, which the install plan does not hold',
+        ),
+    ],
+)
+def test_refuses_a_bad_legacy_entry_with_its_key_and_writes_nothing(
+    repo: Path, package: Path, ah: Ah, entry: str, message: str
+) -> None:
+    write_config(repo, f"[harness.legacyHooks]\n{entry}\n")
+
+    done = ah("install", "--project", FROM, str(package))
+
+    assert done.returncode == 1
+    assert done.stderr.startswith("ah install: config key harness.legacyHooks ")
+    assert message in done.stderr
+    assert not (repo / LOCK).exists()

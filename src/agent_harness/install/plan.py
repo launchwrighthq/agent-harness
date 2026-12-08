@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +52,26 @@ INTERPRETERS = {".py": "python3", ".sh": "bash", ".mjs": "node", ".js": "node"}
 NODE_SUFFIXES = frozenset((".mjs", ".js"))
 
 FRONT_MATTER = re.compile(r"^---\n.*?\n---\n", re.S)
+
+
+def is_always_loaded(text: str) -> bool:
+    """True for a rule text that Claude Code loads in every session: its front matter holds no
+    `paths:` key."""
+    found = FRONT_MATTER.match(text)
+    return not (found and any(line.startswith("paths:") for line in found.group(0).split("\n")))
+
+
+def always_loaded_rules(manifest: Manifest, read: Callable[[str], bytes]) -> dict[str, int]:
+    """The byte size of each rule of `manifest` that a default install loads in every session, by
+    its installed file name. `read` gives the bytes of a file of the package by its path."""
+    out: dict[str, int] = {}
+    for rule in manifest.rules:
+        if not rule.default or rule.paths:
+            continue
+        data = read(rule.file)
+        if is_always_loaded(data.decode("utf-8")):
+            out[posixpath.basename(rule.file)] = len(data)
+    return out
 
 
 def interpreter_for(script: str) -> str:

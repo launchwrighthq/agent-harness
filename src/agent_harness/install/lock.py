@@ -1,8 +1,9 @@
 """The lockfile of an install, and the writer that copies the planned files and removes stale ones.
 
 The lockfile records the package version, the installed manifests, a sha256 per installed file,
-the executable files, the installed skills, the skill links and the retired hooks. A later
-install removes each file and link that the previous lock lists and the new one does not.
+the executable files, the installed skills, the skill links, the retired hooks, the legacy hook
+paths and the byte total of the always-loaded rules. A later install removes each file and link
+that the previous lock lists and the new one does not.
 """
 
 from __future__ import annotations
@@ -40,9 +41,13 @@ class Lock:
     # Each retired hook: a no-op at the path of a hook script that the install no longer holds,
     # with the package version that retired it.
     retired: dict[str, str] = field(default_factory=dict)
+    # Each path of `[harness.legacyHooks]` with the hook its shim runs, "" for a no-op.
+    legacy: dict[str, str] = field(default_factory=dict)
+    # The bytes of the always-loaded rules at the install. None in a lock that has no record.
+    always_loaded: int | None = None
 
     def to_text(self) -> str:
-        data = {
+        data: dict[str, object] = {
             "generatedBy": "ah install",
             "version": self.version,
             "mode": self.mode,
@@ -58,6 +63,10 @@ class Lock:
             data["scoped"] = dict(sorted(self.scoped.items()))
         if self.retired:
             data["retired"] = dict(sorted(self.retired.items()))
+        if self.legacy:
+            data["legacy"] = dict(sorted(self.legacy.items()))
+        if self.always_loaded is not None:
+            data["alwaysLoaded"] = self.always_loaded
         return f"{json.dumps(data, indent=2)}\n"
 
 
@@ -77,6 +86,14 @@ def read_lock(path: Path) -> Lock | None:
         ) from error
     if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
         raise HarnessError(f"{path} has no files table; delete it and install again")
+    always_loaded = data.get("alwaysLoaded")
+    if always_loaded is not None and (
+        isinstance(always_loaded, bool) or not isinstance(always_loaded, int)
+    ):
+        raise HarnessError(
+            f"{path} holds alwaysLoaded {always_loaded!r}, which is no byte count;"
+            " delete it and install again"
+        )
     return Lock(
         version=str(data.get("version", "")),
         mode=str(data.get("mode", "")),
@@ -88,6 +105,8 @@ def read_lock(path: Path) -> Lock | None:
         adapters={str(k): str(v) for k, v in data.get("adapters", {}).items()},
         scoped={str(k): str(v) for k, v in data.get("scoped", {}).items()},
         retired={str(k): str(v) for k, v in data.get("retired", {}).items()},
+        legacy={str(k): str(v) for k, v in data.get("legacy", {}).items()},
+        always_loaded=always_loaded,
     )
 
 

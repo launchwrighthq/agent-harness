@@ -97,3 +97,92 @@ def test_reads_the_config_of_the_repository_it_runs_in(repo: Path) -> None:
 
     assert done.returncode == 0, done.stderr
     assert done.stdout == "release\n"
+
+
+RULE_MANIFEST = """\
+[[rule]]
+id = "operator-report"
+summary = "Report"
+file = "rules/operator-report.md"
+
+[[rule]]
+id = "scoped"
+summary = "Scoped by the manifest"
+file = "rules/scoped.md"
+paths = ["docs/**"]
+
+[[rule]]
+id = "front"
+summary = "Scoped by its front matter"
+file = "rules/front.md"
+
+[[rule]]
+id = "plain"
+summary = "Plain"
+file = "rules/plain.md"
+"""
+
+RULES = {
+    "harness.toml": RULE_MANIFEST,
+    "rules/operator-report.md": "# Report\n",
+    "rules/scoped.md": "# Scoped\n",
+    "rules/front.md": '---\npaths:\n  - "x/**"\n---\n# Front\n',
+    "rules/plain.md": "# Plain\n",
+}
+
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.com",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+def tag_rules(repo: Path, tag: str) -> None:
+    """Write the rule package into `repo`, commit it and tag the commit `tag`."""
+    for rel, text in RULES.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    for args in (["add", "."], ["commit", "-q", "-m", "rules"], ["tag", tag]):
+        subprocess.run(["git", "-C", str(repo), *args], env={**os.environ, **GIT_ENV}, check=True)
+
+
+def grow(path: Path, size: int) -> None:
+    path.write_text(path.read_text() + "x" * (size - 1) + "\n")
+
+
+def test_prints_the_byte_change_of_each_always_loaded_rule_against_a_ref(repo: Path) -> None:
+    tag_rules(repo, "v1")
+    grow(repo / "rules/operator-report.md", 536)
+    grow(repo / "rules/scoped.md", 100)
+    grow(repo / "rules/front.md", 100)
+
+    done = run_ah(repo, "rules", "--diff", "v1")
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        "operator-report.md +536 bytes",
+        "always-loaded rules: +536 bytes against v1",
+    ]
+
+
+def test_prints_a_smaller_rule_with_a_minus_sign_and_no_change_as_zero(repo: Path) -> None:
+    tag_rules(repo, "v1")
+    unchanged = run_ah(repo, "rules", "--diff", "v1")
+    (repo / "rules/plain.md").write_text("# P\n")
+
+    done = run_ah(repo, "rules", "--diff", "v1")
+
+    assert unchanged.stdout.splitlines() == ["always-loaded rules: +0 bytes against v1"]
+    assert done.stdout.splitlines() == [
+        "plain.md -4 bytes",
+        "always-loaded rules: -4 bytes against v1",
+    ]
+
+
+def test_exits_two_and_names_a_ref_that_git_does_not_know(repo: Path) -> None:
+    done = run_ah(repo, "rules", "--diff", "v9.9.9")
+
+    assert done.returncode == 2
+    assert done.stderr.startswith("ah rules: git knows no ref v9.9.9 in ")

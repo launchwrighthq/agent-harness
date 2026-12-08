@@ -59,6 +59,11 @@ def test_exits_two_with_the_usage_when_no_command_is_given(
     assert capsys.readouterr().err.startswith("usage: ah <command>")
 
 
+def test_names_the_rule_diff_in_the_usage() -> None:
+    line = next(line for line in cli.usage().splitlines() if line.startswith("  rules "))
+    assert line.endswith("  print the size of each rule, or its change")
+
+
 def test_prints_the_package_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.dispatch(["--version"]) == 0
     assert capsys.readouterr().out == f"{__version__}\n"
