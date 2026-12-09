@@ -91,6 +91,23 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.8.0
+
+Six requests from a consumer project. A project that sets none of the new keys sees one change:
+the size line of the always-loaded rules after an install also prints the change since the last
+install.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| CI on a fresh clone | `ah selftest --no-git-config` skips the two git settings and the global-hooks runs, as `ah check --no-git-config` does. | [docs/install.md](docs/install.md) |
+| An `http` deploy target with env keys and a health field | `url` may hold `${KEY}`, filled from the process env, else from `envFile`. `healthField` must read `true`. `value = "commit"` prints the version of a commit sha. Output shows the `url` template only. | [docs/deploy.md](docs/deploy.md) |
+| Board pictures | `image`, `crop` and `blurred` take picture bytes, embedded or linked as `<sha256>.<ext>`. `align="top"` keeps the top of a cropped picture. `blurred()` draws a blurred picture in a box. | [skills/lw-spec-mockup/SKILL.md](skills/lw-spec-mockup/SKILL.md) |
+| Row IDs in a reply | `reply-row-ids` passes an ID right after "such as", "for example", "e.g." or "like", and holds a turn only once for the same flagged tokens. | [docs/hooks.md](docs/hooks.md) |
+| Rule size change | `ah rules --diff <ref>` prints the byte change of each always-loaded rule against a git ref, and the total line of a release note. The lockfile keeps `alwaysLoaded`, and the install size line adds `(+N since the last install)`. | [docs/install.md](docs/install.md) |
+| Legacy hook paths | `[harness.legacyHooks]` writes a shim at each old project hook path that runs a harness hook or nothing. `ah check` names a path that no settings file uses. | [docs/install.md](docs/install.md) |
+
+always-loaded rules: +0 bytes against v0.7.0
+
 ## Changes in 0.7.0
 
 A spec folder can sit in a nested git repository inside the project checkout, such as private
