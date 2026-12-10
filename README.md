@@ -91,6 +91,23 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.8.1
+
+The `goal-spec` Stop hook loops while a goal makes progress, and parks a goal that cannot finish.
+A goal that could not finish, such as one with a deploy row, held every later turn of its session.
+A project that sets no key sees the new budget at its next goal.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Progress means fewer waiting rows | The waiting set is the open rows, the blocked rows, the open rows above the goal level and the open Codex findings. Commits of other sessions and a moved base branch are no progress. | [skills/lw-goal-spec/SKILL.md](skills/lw-goal-spec/SKILL.md) |
+| A budget per waiting set | 8 work holds per set. A stop with no tool call since the last hold ends the budget with one report hold. A verdict that names only the next step, such as `stale-audit`, spends a budget of its own. | [skills/lw-goal-spec/SKILL.md](skills/lw-goal-spec/SKILL.md) |
+| Parked goals | A goal parks as `no-progress`, `waits-on-operator`, `hold-cap` (30 holds) or `idle` (48 hours with no progress). A parked goal holds no turn, and wakes on fewer waiting rows or a new `ah spec goal start`. An old `stuck` goal reads as parked. | [docs/spec.md](docs/spec.md) |
+| Rows above the goal level | An open row whose Done means level ranks above the goal level waits on the operator, as a blocked row does. | [skills/lw-goal-spec/SKILL.md](skills/lw-goal-spec/SKILL.md) |
+| Stale audits | A stale audit with waiting rows is judged by its rows. `stale-audit` holds only when no row waits. | [docs/hooks.md](docs/hooks.md) |
+| Status | `ah spec goal status` prints the parked reason, the holds on the current waiting set, the holds in total and the last progress. `ah work-status` shows parked goals with their reason. | [docs/spec.md](docs/spec.md) |
+
+always-loaded rules: +0 bytes against v0.8.0
+
 ## Changes in 0.8.0
 
 Six requests from a consumer project. A project that sets none of the new keys sees one change:
