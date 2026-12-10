@@ -142,8 +142,15 @@ def test_lists_the_live_goal_of_every_session(repo: Path) -> None:
     }
     write(goals / "s-live.json", json.dumps(live))
     write(goals / "s-met.json", json.dumps({**live, "status": "met"}))
+    write(goals / "s-old.json", json.dumps({**live, "status": "stuck"}))
 
-    assert report(repo)["goals"] == [{"session": "s-live", **live}]
+    assert report(repo)["goals"] == [
+        {"session": "s-live", **live, "parked_reason": None},
+        {"session": "s-old", **live, "status": "parked", "parked_reason": "no-progress"},
+    ]
+    printed = ah(repo).stdout
+    assert "level merged, active" in printed
+    assert "level merged, parked (no-progress)" in printed
 
 
 def test_prints_the_three_tables_with_no_session_or_transcript(repo: Path) -> None:

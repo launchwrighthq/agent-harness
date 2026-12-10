@@ -8,8 +8,10 @@ description: Use when the user types /lw-goal-spec, or asks to implement a spec 
 `ah` below means `python3 .claude/agent-harness/bin/ah`. With only a global install, it is
 `python3 ~/.claude/agent-harness/bin/ah`.
 
-A goal that ends only when the saved spec audit shows zero open rows. The `goal-spec` Stop hook
-reads the audit and git, never the chat. In Codex, read `.claude/rules/lw/codex.md` first.
+A goal that ends when the saved spec audit shows zero open rows, and parks when it cannot get
+there. The `goal-spec` Stop hook reads the audit, git and the transcript records: the tool calls
+since its last hold, and the last reply when a row waits on the operator. It takes no instruction
+from the chat. In Codex, read `.claude/rules/lw/codex.md` first.
 
 ## 1. Read the facts
 
@@ -42,7 +44,8 @@ ah spec goal start --session <session-id> [--level merged|pushed] [--codex] [--b
 
 `ah spec goal status`, `check` and `clear` take the same `--session`. `status` prints the goal,
 its last verdict and a fresh one. `clear` ends the goal. `/lw-goal-spec status` and
-`/lw-goal-spec clear` run the same commands.
+`/lw-goal-spec clear` run the same commands. When the user says "resume" or runs `/lw-goal-spec`
+again, run `ah spec goal start` with the same specs and level: it restarts a parked goal.
 
 ## 3. What the Stop hook does
 
@@ -50,19 +53,40 @@ At each turn end the hook judges the goal against the local base branch:
 
 | Verdict | Turn |
 |---|---|
-| `no-audit`, `stale-audit` | Held: no saved audit, or one of an older base commit. Run `/lw-spec-audit`. |
+| `no-audit` | Held: no saved audit. Run `/lw-spec-audit`. |
+| `stale-audit` | Held: the audit read an older base commit and no row waits. Only a fresh audit can finish the goal. Run `/lw-spec-audit`. |
 | `unauthored-audit` | Held: no `spec-audit` reviewer file backs the rows. A fresh reviewer audits again. |
-| `open` | Held: rows are `partly`, `missing`, `branch-only` or `uncommitted`. Build, land, audit. |
+| `open` | Held: rows at or below the goal level are `partly`, `missing`, `branch-only` or `uncommitted`. Build, land, audit. A stale audit with such rows gives `open` with the note "the audit read an older base commit". |
 | `review-owed`, `review-unverified`, `review-rejected` | Held, with `--codex` only. See section 7. |
 | `review-capped` | Ends: five Codex passes. Report the open findings. |
 | `push-owed` | Held, at level `pushed` only: origin lacks the base branch. Push it. |
-| `blocked-unasked` | Held: end the turn with one question that names each blocked ID. |
-| `blocked-asked` | Ends: the last message names every blocked ID. |
+| `blocked-unasked` | Held: rows are `blocked`, or open at a level above the goal level. Those rows wait on the operator. End the turn with one question that names each of their IDs. |
+| `blocked-asked` | Ends: the last message names every waiting ID. The goal parks as `waits-on-operator`. |
 | `agents-running` | Ends: agents or background jobs still run, and their notifications wake the session. |
 | `met` | Ends: every row is closed. The goal is finished. |
 
-The same holding verdict three stops in a row asks for a plain report. The fourth lets the turn
-end and marks the goal `stuck`, so a goal never loops a session forever.
+The waiting set of a verdict is its open IDs, its blocked IDs, the open rows above the goal level
+and the open Codex findings. Progress is a waiting set that is a strict subset of the smallest set
+seen. Commits of other sessions and a moved base branch are no progress. A verdict that names
+the next step and no rows (`stale-audit`, `review-owed`, `review-unverified`, `push-owed`) is never
+progress and spends a budget of its own.
+
+Each waiting set has a budget of 8 work holds. A hold is a work hold when the session made a tool
+call since the last hold. A stop with no tool call since the last hold spends the rest of the
+budget. When the budget is spent, the hook holds once for a plain report: name each waiting ID and
+what blocks it. The next stop parks the goal as `no-progress`.
+
+A goal also parks as `hold-cap` after 30 holds in total. It parks as `idle` 48 hours after its
+start or its last progress. A parked goal holds no turn. The hook still judges it at each stop and
+prints nothing. It wakes to `active` with a fresh budget when an audit shows a strict subset of the
+waiting set at parking, or of the smallest set seen. A goal file with the old status `stuck`
+reads as parked for `no-progress`.
+
+The idle check reads the hold records of a Claude Code transcript. A Codex session has none, so
+there each stop counts as work, and only the budget and the cap end the loop.
+
+`ah spec goal status` prints the parked reason, the holds spent on the current waiting set, the
+holds in total and the time of the last progress.
 
 ## 4. The user's stop wins
 
@@ -124,5 +148,5 @@ and refuses a question to the user.
 ## 9. Final report
 
 Open with the three lines of `.claude/rules/lw/operator-report.md`, then the audit table. A
-release by the hook on a stall, a blocked question or the review cap does not mean the work is
+release by the hook on a parked goal, a blocked question or the review cap does not mean the work is
 done. Report the open rows as they are.

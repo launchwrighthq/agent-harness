@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from agent_harness.spec.goal import evaluate, hold_message
+from agent_harness.spec.goal import evaluate, hold_message, waiting_set
 
 HEAD = "a" * 40
 Audits = dict[str, dict[str, Any] | None]
@@ -27,6 +27,10 @@ def make_audit(auditor: str, *rows: dict[str, str], head: str = HEAD) -> dict[st
 
 def done(rid: str) -> dict[str, str]:
     return {"id": rid, "requirement": "r", "state": "done"}
+
+
+def missing(rid: str) -> dict[str, str]:
+    return {"id": rid, "requirement": "r", "state": "missing"}
 
 
 def test_holds_a_goal_whose_spec_has_no_saved_audit() -> None:
@@ -58,6 +62,25 @@ def test_holds_an_audit_of_a_spec_with_a_newer_commit_in_its_own_repository(
         f"the audit read trunk at {'a' * 9}, and the spec has a newer commit in its own repository"
     )
     assert verdict.reason.startswith("trunk or a spec moved since the audit.")
+
+
+def test_judges_a_stale_audit_with_open_rows_by_its_rows(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), missing("R2"), head="b" * 40)}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0)
+
+    assert verdict.kind == "open"
+    assert verdict.notes["a"] == "open R2; the audit read an older base commit"
+
+
+def test_asks_the_blocked_question_of_a_stale_audit_before_a_fresh_audit(auditor: str) -> None:
+    blocked = {"id": "R3", "requirement": "r", "state": "blocked", "question": "which?"}
+    audits: Audits = {"a": make_audit(auditor, done("R1"), blocked, head="b" * 40)}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0)
+
+    assert verdict.kind == "blocked-unasked"
+    assert verdict.notes["a"] == "blocked R3; the audit read an older base commit"
 
 
 def test_holds_open_rows_and_names_them(auditor: str) -> None:
@@ -94,6 +117,29 @@ def test_ends_the_turn_once_the_reply_names_each_blocked_row(auditor: str) -> No
 
     assert evaluate(make_goal(), audits, HEAD, True, "about R12", 0).kind == "blocked-unasked"
     assert evaluate(make_goal(), audits, HEAD, True, "R3: which one?", 0).kind == "blocked-asked"
+
+
+def test_an_open_row_above_the_goal_level_waits_on_the_operator(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), missing("R2"))}
+    levels = {"a": {"R1": "merged", "R2": "`deployed`"}}
+
+    unasked = evaluate(make_goal(), audits, HEAD, True, "all built", 0, levels=levels)
+    asked = evaluate(make_goal(), audits, HEAD, True, "R2 needs a deploy: go?", 0, levels=levels)
+
+    assert unasked.kind == "blocked-unasked"
+    assert unasked.blocked_ids == {"a": ["R2"]}
+    assert unasked.notes["a"] == "R2 waits on the operator (level deployed)"
+    assert waiting_set(unasked) == ["a:R2"]
+    assert asked.kind == "blocked-asked"
+
+
+def test_ranks_a_row_with_an_unknown_level_as_merged(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, missing("R1"))}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, levels={"a": {"R1": "later"}})
+
+    assert verdict.kind == "open"
+    assert verdict.open_ids == {"a": ["R1"]}
 
 
 def test_lets_the_turn_end_while_agents_still_run() -> None:

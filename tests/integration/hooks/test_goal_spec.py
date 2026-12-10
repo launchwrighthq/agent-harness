@@ -12,6 +12,7 @@ PACKAGE = Path(__file__).resolve().parents[3]
 HOOK = PACKAGE / "hooks" / "goal-spec.py"
 LAUNCHER = PACKAGE / "bin" / "ah"
 SPEC = "docs/specs/2026-01-01-a.md"
+STEM = "2026-01-01-a"
 SESSION = "s1"
 
 
@@ -63,14 +64,40 @@ def run(root: Path, args: list[str], stdin: str = "") -> subprocess.CompletedPro
     )
 
 
-def stop(root: Path, transcript: Path) -> subprocess.CompletedProcess[str]:
+def stop(root: Path, transcript: Path, message: str = "done") -> subprocess.CompletedProcess[str]:
     payload = {
         "session_id": SESSION,
         "cwd": str(root),
         "transcript_path": str(transcript),
-        "last_assistant_message": "done",
+        "last_assistant_message": message,
     }
     return run(root, [str(HOOK), "Stop"], json.dumps(payload))
+
+
+def goal_file(root: Path) -> Path:
+    return root / "state" / "goal-spec" / f"{SESSION}.json"
+
+
+def save_audit(root: Path, transcript: Path, *rows: dict[str, str]) -> None:
+    """An audit of the current trunk commit, backed by a spec-audit agent file."""
+    meta = transcript.parent / SESSION / "subagents" / "agent-x.meta.json"
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    meta.write_text(json.dumps({"description": f"spec-audit {STEM}"}), encoding="utf-8")
+    audit = {
+        "spec": SPEC,
+        "stem": STEM,
+        "base": "trunk",
+        "head": git(root, "rev-parse", "trunk"),
+        "auditor": str(meta),
+        "rows": list(rows),
+    }
+    path = root / "state" / "spec-audit" / f"{STEM}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(audit), encoding="utf-8")
+
+
+def row(rid: str, state: str) -> dict[str, str]:
+    return {"id": rid, "requirement": "r", "state": state, "evidence": "a.py"}
 
 
 @pytest.fixture
@@ -141,3 +168,144 @@ def test_lets_the_turn_end_when_the_session_has_no_goal(root: Path, transcript: 
 
     assert done.returncode == 0
     assert done.stderr == ""
+
+
+def test_peer_commits_on_the_base_and_another_worktree_do_not_refill_the_budget(
+    root: Path, transcript: Path, tmp_path: Path
+) -> None:
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, row("R1", "missing"))
+    peer = tmp_path / "peer"
+    git(root, "worktree", "add", "--quiet", "-b", "peer", str(peer))
+
+    codes: list[int] = []
+    for number in range(10):
+        codes.append(stop(root, transcript).returncode)
+        git(root, "commit", "--quiet", "--allow-empty", "-m", f"base {number}")
+        git(peer, "commit", "--quiet", "--allow-empty", "-m", f"peer {number}")
+
+    assert codes == [2] * 9 + [0]
+    goal = json.loads(goal_file(root).read_text())
+    assert goal["status"] == "parked"
+    assert goal["parked_reason"] == "no-progress"
+    assert goal["holds"] == 9
+
+
+def test_a_parked_goal_stays_quiet_at_every_later_stop(root: Path, transcript: Path) -> None:
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, row("R1", "missing"))
+    hold = {
+        "type": "user",
+        "isMeta": True,
+        "message": {"content": "Stop hook feedback:\n[hook]: goal-spec: not done (open)"},
+    }
+    transcript.write_text(json.dumps(hold) + "\n", encoding="utf-8")
+
+    reported = stop(root, transcript)
+    parked = stop(root, transcript)
+    later = [stop(root, transcript) for _ in range(5)]
+
+    assert reported.returncode == 2
+    assert "The goal parks at the next stop" in reported.stderr
+    assert (parked.returncode, parked.stderr) == (0, "")
+    assert [(done.returncode, done.stderr) for done in later] == [(0, "")] * 5
+    goal = json.loads(goal_file(root).read_text())
+    assert goal["status"] == "parked"
+    assert goal["holds"] == 1
+
+
+def test_a_row_above_the_goal_level_parks_the_goal_once_the_reply_names_it(
+    root: Path, transcript: Path
+) -> None:
+    (root / SPEC).write_text(
+        "# A\n\nDate: 2026-01-01\nStatus: in-progress\n\n## 5. Done means\n\n"
+        "| ID | Requirement | How to check it | Level |\n|---|---|---|---|\n"
+        "| R1 | One | Look | merged |\n| R2 | Two | Deploy it | deployed |\n",
+        encoding="utf-8",
+    )
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, row("R1", "done"), row("R2", "missing"))
+
+    unasked = stop(root, transcript, "Everything is built.")
+    asked = stop(root, transcript, "R2 needs a deploy. Shall I deploy?")
+
+    assert unasked.returncode == 2
+    assert "R2 waits on the operator (level deployed)" in unasked.stderr
+    assert asked.returncode == 0
+    goal = json.loads(goal_file(root).read_text())
+    assert goal["status"] == "parked"
+    assert goal["parked_reason"] == "waits-on-operator"
+    assert goal["parked_set"] == [f"{STEM}:R2"]
+
+
+def test_reads_the_row_levels_by_stem_when_the_saved_spec_path_is_gone(
+    root: Path, transcript: Path
+) -> None:
+    (root / SPEC).write_text(
+        "# A\n\nDate: 2026-01-01\nStatus: in-progress\n\n## 5. Done means\n\n"
+        "| ID | Requirement | How to check it | Level |\n|---|---|---|---|\n"
+        "| R1 | One | Deploy it | deployed |\n",
+        encoding="utf-8",
+    )
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    goal = json.loads(goal_file(root).read_text())
+    goal["specs"] = [str(root / "gone-worktree" / SPEC)]
+    goal_file(root).write_text(json.dumps(goal), encoding="utf-8")
+    save_audit(root, transcript, row("R1", "missing"))
+
+    held = stop(root, transcript, "Everything is built.")
+
+    assert held.returncode == 2
+    assert "R1 waits on the operator (level deployed)" in held.stderr
+
+
+def test_an_old_goal_file_with_the_stuck_status_reads_as_parked(
+    root: Path, transcript: Path, tmp_path: Path
+) -> None:
+    old = {
+        "session": SESSION,
+        "specs": [str(root / SPEC)],
+        "stems": [STEM],
+        "level": "merged",
+        "codex": False,
+        "base": "trunk",
+        "base_commit": git(root, "rev-parse", "trunk"),
+        "started_at": "2026-01-01T00:00:00+00:00",
+        "status": "stuck",
+        "stalls": 0,
+        "fingerprint": "f" * 64,
+        "last_verdict": None,
+        "last_error": None,
+    }
+    goal_file(root).parent.mkdir(parents=True)
+    goal_file(root).write_text(json.dumps(old), encoding="utf-8")
+
+    done = stop(root, transcript)
+    shown = run(root, [str(HOOK), "status", "--session", SESSION, "--projects-root", str(tmp_path)])
+
+    assert (done.returncode, done.stderr) == (0, "")
+    assert shown.returncode == 0, shown.stderr
+    assert f"goal-spec parked for {STEM}" in shown.stdout
+    assert "parked: no-progress\n" in shown.stdout
+
+
+def test_status_shows_the_budget_the_total_and_the_last_progress(
+    root: Path, transcript: Path, tmp_path: Path
+) -> None:
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, row("R1", "missing"))
+    stop(root, transcript)
+
+    shown = run(
+        root,
+        [str(HOOK), "status", "--session", SESSION, "--projects-root", str(tmp_path / "projects")],
+    )
+
+    started = json.loads(goal_file(root).read_text())["started_at"]
+    assert shown.returncode == 0, shown.stderr
+    assert (
+        "parked: none\n"
+        "holds on this waiting set: 1 of 8\n"
+        "holds in total: 1 of 30\n"
+        f"last progress: {started}\n"
+    ) in shown.stdout

@@ -14,7 +14,7 @@ from typing import Any
 
 from agent_harness import config
 from agent_harness.spec import layout, store
-from agent_harness.spec.goal import LIVE
+from agent_harness.spec.goal import LIVE, migrate
 from agent_harness.work import status
 
 
@@ -78,13 +78,13 @@ def unsettled_specs(root: Path) -> list[Spec]:
 
 
 def live_goals(root: Path) -> list[dict[str, Any]]:
-    """The goal of each session that the `goal-spec` Stop hook still enforces."""
+    """The goal of each session that the `goal-spec` Stop hook still judges, active or parked."""
     folder = store.goal_path("x", root).parent
     goals: list[dict[str, Any]] = []
     for file in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-        goal = store.read_json(file) or {}
+        goal = migrate(store.read_json(file) or {})
         if goal.get("status") in LIVE:
-            fields = {key: goal.get(key) for key in ("specs", "level", "status")}
+            fields = {key: goal.get(key) for key in ("specs", "level", "status", "parked_reason")}
             goals.append({"session": file.stem, **fields})
     return goals
 
@@ -118,7 +118,8 @@ def render(state: dict[str, Any]) -> str:
     goals = state["goals"]
     lines.append("Goals:" if goals else "Goals: none")
     lines += [
-        f"- session {goal['session']}: {', '.join(goal['specs'] or [])}, level {goal['level']}"
+        f"- session {goal['session']}: {', '.join(goal['specs'] or [])}, level {goal['level']}, "
+        + (f"parked ({goal['parked_reason']})" if goal["status"] == "parked" else "active")
         for goal in goals
     ]
     return "\n".join(lines)

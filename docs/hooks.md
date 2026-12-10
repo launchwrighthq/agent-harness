@@ -18,7 +18,7 @@ the config keys it reads, the manifest format and the limits of the guards.
 | `load-memory` | SessionStart, PreToolUse | Injects the memory index once per session, keyed on the session id. |
 | `prompt-directives` | UserPromptSubmit | Turns prompt flags (`-u`, `-e`, `-d`) and an embedded `/lw-goal-spec` into added context. A command after a quote mark or a backtick is a quote and adds nothing. |
 | `render-spec` | PostToolUse, Stop | Renders a changed spec to its HTML page (see `docs/spec.md`). |
-| `goal-spec` | Stop | Holds a turn open until the saved spec audit shows zero open rows. |
+| `goal-spec` | Stop | Holds a turn open until the saved spec audit shows zero open rows. A goal that cannot finish parks and holds no later turn: 8 work holds per set of waiting rows with no progress, a question to the operator, 30 holds, or 48 hours with no progress (see `docs/spec.md`). |
 | `reply-row-ids` | Stop | Holds a turn once when its reply names a row ID such as `R4` with no words that say what the row is, or when a table cell points at another row. See "Row IDs in a reply". |
 | `local-run-guard` | UserPromptSubmit, PreToolUse | Off by default. Keeps tests, lints and builds on a remote runner unless the user asks for a local run. It refuses only a runner whose folder is in its project: a `cd`, `pushd` or folder option (`--prefix`, `--directory`, `--project`, `--dir`, `--cwd`, `-C`) moves the folder, a linked worktree counts as its main checkout, and a folder it cannot know (`cd "$DIR"`) counts as the project. |
 | `scratch-cap` | PreToolUse (Bash) | Off by default. Runs a scratchpad probe in a cgroup with a memory and CPU cap. Needs `systemd-run` and `jq`. |

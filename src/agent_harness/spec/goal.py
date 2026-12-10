@@ -1,6 +1,7 @@
 """`/lw-goal-spec`: a goal that lets a turn end only when the saved spec audit allows it.
 
-It reads the saved audit, the base branch and origin, never the chat, and holds a turn with exit 2.
+It reads the saved audit, git and the transcript records, and holds a turn with exit 2. Each set of
+waiting rows gets a budget of holds. A goal that spends it parks until an audit shows fewer rows.
 
     ah spec goal start [--base <branch>] [--level merged|pushed] [--codex] [spec ...]
     ah spec goal status | clear | check
@@ -19,29 +20,41 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
 
 from agent_harness import config
 from agent_harness.spec import layout, store
+from agent_harness.spec.audit import requirement_rows
 from agent_harness.work import status as ws
 
 LEVELS = ("merged", "pushed")
-# A goal in one of these is evaluated at every stop. `met` and `cleared` are finished.
-LIVE = ("active", "stuck")
+# The level rungs of a Done means row, lowest first. A missing or unknown level ranks as merged.
+RUNGS = ("built", "merged", "pushed", "deployed", "proven")
+DEFAULT_RUNG = "merged"
+# A goal in one of these is judged at every stop. `met` and `cleared` are finished.
+LIVE = ("active", "parked")
 # The verdicts after which a turn may end. Every other kind holds it.
 ENDS_TURN = ("met", "blocked-asked", "agents-running", "review-capped")
 
-# The stall at which the hook holds once more for a plain report, and the one it lets go at.
-STUCK_REPORT = 3
-STUCK_RELEASE = 4
-STUCK_REASON = (
-    "goal-spec: no progress in three stops. "
-    "End the turn with a plain report naming each open ID and what blocks it."
-)
+# Work holds per waiting set, then one report hold, then the goal parks.
+SET_BUDGET = 8
+# Holds per goal in total, report holds included.
+HOLD_CAP = 30
+# A goal whose waiting set did not shrink for this long parks at its next holding stop.
+IDLE_AFTER = timedelta(hours=48)
+# The waiting items of a verdict that has no audit rows yet, per kind.
+PLACEHOLDERS = {"no-audit": "no-audit", "unauthored-audit": "unauthored"}
+# Verdicts that name the next step, not the rows that wait: another session's commit can give
+# one, so they never count as progress and never wake a parked goal.
+GATES = ("stale-audit", "review-owed", "review-unverified", "push-owed")
+# How Claude Code writes the output of a Stop hook that held a turn into the transcript.
+FEEDBACK_LEAD = "Stop hook feedback"
+FEEDBACK_MARK = "goal-spec:"
 
 EXIT_CHOOSE = 3
 PROJECTS_ROOT = Path.home() / ".claude" / "projects"
@@ -88,10 +101,56 @@ def _names(message: str, rid: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(rid)}(?!\w)", message) is not None
 
 
-def _rows_note(open_ids: list[str], blocked: list[str]) -> str:
+def _rung(level: object) -> str:
+    word = str(level or "").strip().strip("`").strip().lower()
+    return word if word in RUNGS else DEFAULT_RUNG
+
+
+def _rows_note(open_ids: list[str], blocked: list[str], above: dict[str, str]) -> str:
     parts = [f"open {', '.join(open_ids)}"] if open_ids else []
     parts += [f"blocked {', '.join(blocked)}"] if blocked else []
+    parts += [f"{rid} waits on the operator (level {level})" for rid, level in above.items()]
     return "; ".join(parts) or "zero open rows"
+
+
+@dataclass(frozen=True, slots=True)
+class Rows:
+    """The rows of every audit: open at or below the goal level, and the rest that wait."""
+
+    open_ids: dict[str, list[str]]
+    blocked: dict[str, list[str]]
+    notes: dict[str, str]
+
+
+def _rows(
+    goal: dict[str, Any],
+    found: dict[str, dict[str, Any]],
+    levels: dict[str, dict[str, str]],
+    stale: dict[str, str],
+) -> Rows:
+    """An open row above the goal level joins the blocked rows: only the operator can close it."""
+    ceiling = RUNGS.index(_rung(goal.get("level")))
+    open_ids: dict[str, list[str]] = {}
+    blocked: dict[str, list[str]] = {}
+    notes: dict[str, str] = {}
+    for stem in goal["stems"]:
+        row_levels = levels.get(stem, {})
+        above: dict[str, str] = {}
+        here: list[str] = []
+        for rid in store.open_ids(found[stem]):
+            rung = _rung(row_levels.get(rid))
+            if RUNGS.index(rung) > ceiling:
+                above[rid] = rung
+            else:
+                here.append(rid)
+        asked = store.blocked_ids(found[stem])
+        if here:
+            open_ids[stem] = here
+        if asked or above:
+            blocked[stem] = [*asked, *above]
+        note = _rows_note(here, asked, above)
+        notes[stem] = f"{note}; {stale[stem]}" if stem in stale else note
+    return Rows(open_ids, blocked, notes)
 
 
 def _review_gate(
@@ -168,8 +227,8 @@ def _judge(
     last_message: str,
     reviews: dict[str, dict[str, Any] | None],
     moved: frozenset[str] = frozenset(),
+    levels: dict[str, dict[str, str]] | None = None,
 ) -> Verdict:
-    base = store.base_of(goal)
     stems: list[str] = list(goal["stems"])
     missing = [stem for stem in stems if audits.get(stem) is None]
     if missing:
@@ -177,21 +236,6 @@ def _judge(
         reason = f"Run /lw-spec-audit {' '.join(missing)}. This hook reads only a saved audit."
         return Verdict("no-audit", {}, {}, notes, reason)
     found: dict[str, dict[str, Any]] = {stem: audits[stem] or {} for stem in stems}
-    stale = [stem for stem in stems if store.head_of(found[stem]) != head or stem in moved]
-    if stale:
-        notes = {
-            stem: f"the audit read {store.base_of(found[stem])} "
-            f"at {_short(store.head_of(found[stem]))}, "
-            + (
-                f"{base} is {_short(head)}"
-                if store.head_of(found[stem]) != head
-                else "and the spec has a newer commit in its own repository"
-            )
-            for stem in stale
-        }
-        what = f"{base} or a spec" if moved & set(stale) else base
-        reason = f"{what} moved since the audit. Run /lw-spec-audit {' '.join(stale)} again."
-        return Verdict("stale-audit", {}, {}, notes, reason)
     unauthored = [stem for stem in stems if not store.auditor_is_valid(found[stem])]
     if unauthored:
         notes = dict.fromkeys(unauthored, "the audit names no spec-audit agent file")
@@ -199,23 +243,60 @@ def _judge(
             f"Only the spec-audit agent writes an audit. Run /lw-spec-audit {' '.join(unauthored)}."
         )
         return Verdict("unauthored-audit", {}, {}, notes, reason)
-
-    open_ids = {stem: ids for stem in stems if (ids := store.open_ids(found[stem]))}
-    blocked = {stem: ids for stem in stems if (ids := store.blocked_ids(found[stem]))}
-    notes = {stem: _rows_note(open_ids.get(stem, []), blocked.get(stem, [])) for stem in stems}
-    every_blocked = [rid for ids in blocked.values() for rid in ids]
-    if open_ids:
+    stale = {
+        stem: "the audit read an older base commit"
+        if store.head_of(found[stem]) != head
+        else "the spec has a newer commit than the audit"
+        for stem in stems
+        if store.head_of(found[stem]) != head or stem in moved
+    }
+    rows = _rows(goal, found, levels or {}, stale)
+    if rows.open_ids:
         reason = (
             "Build the open rows, or mark one blocked with a question. "
-            f"Then run /lw-spec-audit {' '.join(open_ids)}."
+            f"Then run /lw-spec-audit {' '.join(rows.open_ids)}."
         )
-        return Verdict("open", open_ids, blocked, notes, reason)
-    if goal.get("codex") and (review := _review_gate(goal, reviews, head, blocked, notes)):
-        return review
-    if goal.get("level") == "pushed" and not in_origin:
-        kind = "push-owed"
+        return Verdict("open", rows.open_ids, rows.blocked, rows.notes, reason)
+    if stale and not rows.blocked:
+        return _stale_verdict(goal, found, head, list(stale), moved)
+    if not stale and goal.get("codex"):
+        review = _review_gate(goal, reviews, head, rows.blocked, rows.notes)
+        if review:
+            return review
+    base = store.base_of(goal)
+    if not stale and goal.get("level") == "pushed" and not in_origin:
         reason = f"The goal's level is pushed, and origin/{base} does not hold {base}. Push {base}."
-    elif every_blocked and not all(_names(last_message, rid) for rid in every_blocked):
+        return Verdict("push-owed", {}, rows.blocked, rows.notes, reason)
+    return _blocked_or_met(rows, last_message)
+
+
+def _stale_verdict(
+    goal: dict[str, Any],
+    found: dict[str, dict[str, Any]],
+    head: str | None,
+    stale: list[str],
+    moved: frozenset[str],
+) -> Verdict:
+    """No row waits, so only a fresh audit can show that the goal is finished."""
+    base = store.base_of(goal)
+    notes = {
+        stem: f"the audit read {store.base_of(found[stem])} "
+        f"at {_short(store.head_of(found[stem]))}, "
+        + (
+            f"{base} is {_short(head)}"
+            if store.head_of(found[stem]) != head
+            else "and the spec has a newer commit in its own repository"
+        )
+        for stem in stale
+    }
+    what = f"{base} or a spec" if moved & set(stale) else base
+    reason = f"{what} moved since the audit. Run /lw-spec-audit {' '.join(stale)} again."
+    return Verdict("stale-audit", {}, {}, notes, reason)
+
+
+def _blocked_or_met(rows: Rows, last_message: str) -> Verdict:
+    every_blocked = [rid for ids in rows.blocked.values() for rid in ids]
+    if every_blocked and not all(_names(last_message, rid) for rid in every_blocked):
         kind = "blocked-unasked"
         reason = (
             "End the turn with a question to the operator naming each blocked ID: "
@@ -227,7 +308,7 @@ def _judge(
     else:
         kind = "met"
         reason = "Every audit shows zero open rows."
-    return Verdict(kind, open_ids, blocked, notes, reason)
+    return Verdict(kind, {}, rows.blocked, rows.notes, reason)
 
 
 def evaluate(
@@ -239,14 +320,17 @@ def evaluate(
     running: int,
     reviews: dict[str, dict[str, Any] | None] | None = None,
     moved: frozenset[str] = frozenset(),
+    levels: dict[str, dict[str, str]] | None = None,
 ) -> Verdict:
     """The verdict for one goal, from values the caller read. It writes nothing.
 
-    The order is the order a builder fixes things in: an audit must exist, read the base's commit,
-    and come from the auditor before its rows mean anything. Codex reviews before a push or a
-    blocked question. A holding verdict lets the turn end while agents still run.
+    The order is the order a builder fixes things in: an audit must exist and come from the
+    auditor before its rows mean anything. Open rows hold even when the audit read an older base
+    commit, because a fresh audit cannot close a row that nobody built. With no waiting row, a
+    stale audit must be done again before Codex, a push or the end. `levels` maps a stem to the
+    level of each Done means row. A holding verdict lets the turn end while agents still run.
     """
-    verdict = _judge(goal, audits, head, in_origin, last_message, reviews or {}, moved)
+    verdict = _judge(goal, audits, head, in_origin, last_message, reviews or {}, moved, levels)
     if not verdict.holds or running <= 0:
         return verdict
     reason = f"{running} agents or background jobs still run. Their notifications wake the session."
@@ -276,19 +360,152 @@ def _in_origin(base: str, cwd: Path) -> bool:
     return code == 0
 
 
-def _fingerprint(verdict: Verdict, head: str | None, cwd: Path) -> str:
-    """What progress changes: the base's commit, a worktree's HEAD, or the rows of the audit."""
-    _, listing = _git(["worktree", "list", "--porcelain"], cwd)
-    heads = sorted(line.split()[1] for line in listing.splitlines() if line.startswith("HEAD "))
-    parts = [
-        head or "",
-        *heads,
-        verdict.kind,
-        json.dumps(verdict.open_ids, sort_keys=True),
-        json.dumps(verdict.blocked_ids, sort_keys=True),
-        json.dumps(verdict.findings, sort_keys=True),
-    ]
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+def waiting_set(verdict: Verdict) -> list[str]:
+    """What the goal still waits on, as sorted `<stem>:<row id>` and `<stem>:codex:<id>` items.
+
+    Commits do not count: a commit of another session changes nothing that the goal owes.
+    """
+    if verdict.kind in PLACEHOLDERS:
+        return sorted(f"{stem}:{PLACEHOLDERS[verdict.kind]}" for stem in verdict.notes)
+    items = {
+        f"{stem}:{rid}"
+        for part in (verdict.open_ids, verdict.blocked_ids)
+        for stem, ids in part.items()
+        for rid in ids
+    }
+    items |= {f"{stem}:codex:{fid}" for stem, ids in verdict.findings.items() for fid in ids}
+    return sorted(items)
+
+
+def _is_placeholder(item: str) -> bool:
+    return item.rsplit(":", 1)[-1] in PLACEHOLDERS.values()
+
+
+def _is_progress(best: list[str], waiting: list[str]) -> bool:
+    """A strict subset of the smallest set seen, or the first rows after an audit was missing."""
+    old, new = set(best), set(waiting)
+    if new < old:
+        return True
+    return bool(old) and all(map(_is_placeholder, old)) and not any(map(_is_placeholder, new))
+
+
+def _set_key(waiting: list[str]) -> str:
+    return hashlib.sha256("\n".join(waiting).encode()).hexdigest()
+
+
+def _stamp(now: datetime) -> str:
+    return now.isoformat(timespec="seconds")
+
+
+def migrate(goal: dict[str, Any]) -> dict[str, Any]:
+    """Give a goal file of an older harness the budget keys, in place."""
+    goal.setdefault("best", None)
+    goal.setdefault("spent", {})
+    goal.setdefault("reported", [])
+    goal.setdefault("holds", 0)
+    goal.setdefault("progress_at", goal.get("started_at"))
+    goal.setdefault("parked_reason", None)
+    goal.setdefault("parked_set", None)
+    if goal.get("status") == "stuck":
+        goal.update(status="parked", parked_reason="no-progress")
+    goal.pop("stalls", None)
+    goal.pop("fingerprint", None)
+    return goal
+
+
+def _budget_key(verdict: Verdict, waiting: list[str]) -> str:
+    """A gate verdict spends its own budget, apart from the rows of the same set."""
+    return _set_key([*waiting, f"kind:{verdict.kind}"] if verdict.kind in GATES else waiting)
+
+
+def _refill(goal: dict[str, Any], best: list[str], now: datetime) -> None:
+    goal.update(best=best, progress_at=_stamp(now), spent={}, reported=[])
+
+
+def _note_progress(goal: dict[str, Any], verdict: Verdict, now: datetime) -> bool:
+    """Record a smaller waiting set, and give every set a fresh budget. The first set is only a
+    baseline: it moves no clock, so a goal file of an older harness ages from its start."""
+    if verdict.kind in GATES:
+        return False
+    waiting = waiting_set(verdict)
+    best = goal.get("best")
+    if best is None:
+        goal["best"] = waiting
+        return False
+    if not _is_progress(list(best), waiting):
+        return False
+    _refill(goal, waiting, now)
+    return True
+
+
+def _park(goal: dict[str, Any], reason: str, waiting: list[str]) -> None:
+    goal.update(status="parked", parked_reason=reason, parked_set=waiting)
+
+
+def _idle(goal: dict[str, Any], now: datetime) -> bool:
+    since = ws.parse_ts(goal.get("progress_at"))
+    return since is not None and now - since > IDLE_AFTER
+
+
+def wake(goal: dict[str, Any], verdict: Verdict, now: datetime) -> bool:
+    """Whether a parked goal is active again. A met verdict finishes it instead."""
+    if verdict.kind == "met":
+        goal["status"] = "met"
+        return False
+    if verdict.kind in GATES:
+        return False
+    waiting = waiting_set(verdict)
+    best = goal.get("best")
+    if best is None:
+        goal["best"] = waiting
+        return False
+    parked = goal.get("parked_set")
+    smaller = _is_progress(list(best), waiting)
+    if not (smaller or (parked is not None and _is_progress(list(parked), waiting))):
+        return False
+    _refill(goal, waiting if smaller else list(best), now)
+    goal.update(status="active", parked_reason=None, parked_set=None)
+    return True
+
+
+def decide(
+    goal: dict[str, Any], verdict: Verdict, worked: Callable[[], bool], now: datetime
+) -> tuple[int, str | None]:
+    """The exit code of an active goal's stop and the message to the model, updating `goal`.
+
+    `worked` says whether the session made a tool call since the last hold. It is read only when
+    the budget of the waiting set has holds left.
+    """
+    if not verdict.holds:
+        if verdict.kind == "met":
+            goal["status"] = "met"
+        elif verdict.kind == "blocked-asked":
+            _note_progress(goal, verdict, now)
+            _park(goal, "waits-on-operator", waiting_set(verdict))
+        return 0, None
+    waiting = waiting_set(verdict)
+    if not _note_progress(goal, verdict, now) and _idle(goal, now):
+        _park(goal, "idle", waiting)
+        return 0, None
+    if int(goal["holds"]) >= HOLD_CAP:
+        _park(goal, "hold-cap", waiting)
+        return 0, None
+    key = _budget_key(verdict, waiting)
+    spent = int(goal["spent"].get(key, 0))
+    if spent < SET_BUDGET and worked():
+        goal["spent"][key] = spent + 1
+        return _held(goal, hold_message(verdict))
+    goal["spent"][key] = SET_BUDGET
+    if key not in goal["reported"]:
+        goal["reported"].append(key)
+        return _held(goal, report_message(verdict, waiting))
+    _park(goal, "no-progress", waiting)
+    return 0, None
+
+
+def _held(goal: dict[str, Any], message: str) -> tuple[int, str]:
+    goal["holds"] = int(goal["holds"]) + 1
+    return 2, message
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,6 +536,52 @@ class Transcript:
         rows = ws.task_rows(self.records(), [], _spec_re(Path.cwd()))
         return sum(1 for row in rows if row.state == "running")
 
+    def worked_since_hold(self) -> bool:
+        """Whether the session called a tool after the last hold of this hook. A session with
+        no hold yet has worked."""
+        records = self.records()
+        held = [index for index, record in enumerate(records) if _is_hold_feedback(record)]
+        if not held:
+            return True
+        return any(_has_tool_use(record) for record in records[held[-1] + 1 :])
+
+
+def _is_hold_feedback(record: dict[str, Any]) -> bool:
+    if record.get("type") != "user" or not record.get("isMeta"):
+        return False
+    text = ws.text_of((record.get("message") or {}).get("content"))
+    return text.startswith(FEEDBACK_LEAD) and FEEDBACK_MARK in text
+
+
+def _has_tool_use(record: dict[str, Any]) -> bool:
+    if record.get("type") != "assistant":
+        return False
+    content = (record.get("message") or {}).get("content")
+    return isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_use" for block in content
+    )
+
+
+@cache
+def _spec_levels(spec: str, mtime_ns: int) -> dict[str, str]:
+    """The Level cell of each Done means row. `mtime_ns` keys the cache to one version."""
+    source, rows = requirement_rows(Path(spec))
+    return {row["id"]: row["level"] for row in rows} if source == "done-means" else {}
+
+
+def levels_of(goal: dict[str, Any], cwd: Path | None = None) -> dict[str, dict[str, str]]:
+    """The row levels of each spec of the goal. A spec whose saved path is gone, such as one in a
+    removed worktree, is found again by its stem."""
+    levels: dict[str, dict[str, str]] = {}
+    saved = list(goal.get("specs") or [])
+    for index, stem in enumerate(goal["stems"]):
+        path: Path | None = Path(saved[index]) if index < len(saved) else None
+        if path is None or not path.is_file():
+            path = store.resolve_spec(stem, cwd)
+        if path is not None and path.is_file():
+            levels[stem] = _spec_levels(str(path), path.stat().st_mtime_ns)
+    return levels
+
 
 @cache
 def _records(session: str, root: Path, named: Path | None) -> list[dict[str, Any]]:
@@ -329,7 +592,12 @@ def _records(session: str, root: Path, named: Path | None) -> list[dict[str, Any
 
 
 def judge(
-    goal: dict[str, Any], cwd: Path, transcript: Transcript, last_message: object
+    goal: dict[str, Any],
+    cwd: Path,
+    transcript: Transcript,
+    last_message: object,
+    *,
+    count_running: bool = True,
 ) -> tuple[Verdict, str | None]:
     """Read the facts `evaluate` needs, each only when the verdict can depend on it."""
     audits = {stem: store.load_audit(stem, cwd) for stem in goal["stems"]}
@@ -340,15 +608,17 @@ def judge(
     head = store.branch_commit(base, cwd)
     in_origin = goal.get("level") != "pushed" or _in_origin(base, cwd)
     message = ""
-    if any(audit and store.blocked_ids(audit) for audit in audits.values()):
+    # An open row above the goal level waits on the operator as a blocked row does.
+    if any(store.blocked_ids(saved) or store.open_ids(saved) for saved in audits.values() if saved):
         message = (
             last_message if isinstance(last_message, str) else transcript.last_assistant_text()
         )
-    moved = frozenset(stem for stem, audit in audits.items() if audit and store.spec_moved(audit))
-    verdict = evaluate(goal, audits, head, in_origin, message, 0, reviews, moved)
-    if verdict.holds:
+    moved = frozenset(stem for stem, saved in audits.items() if saved and store.spec_moved(saved))
+    levels = levels_of(goal, cwd)
+    verdict = evaluate(goal, audits, head, in_origin, message, 0, reviews, moved, levels)
+    if verdict.holds and count_running:
         running = transcript.running()
-        verdict = evaluate(goal, audits, head, in_origin, message, running, reviews, moved)
+        verdict = evaluate(goal, audits, head, in_origin, message, running, reviews, moved, levels)
     return verdict, head
 
 
@@ -373,6 +643,17 @@ def hold_message(verdict: Verdict) -> str:
     return "\n".join([*lines, verdict.reason])
 
 
+def report_message(verdict: Verdict, waiting: list[str]) -> str:
+    lines = [f"goal-spec: the holds for this waiting set are spent ({verdict.kind})"]
+    lines += [f"{stem}: {note}" for stem, note in verdict.notes.items()]
+    lines.append(
+        "End the turn with a plain report that names each waiting ID and what blocks it: "
+        f"{', '.join(waiting) or 'none'}. The goal parks at the next stop and holds no turn "
+        "until an audit shows fewer waiting rows."
+    )
+    return "\n".join(lines)
+
+
 def stop(payload: dict[str, Any], fallback_session: str | None) -> int:
     session = payload.get("session_id") or fallback_session
     if not _is_session(session):
@@ -380,7 +661,7 @@ def stop(payload: dict[str, Any], fallback_session: str | None) -> int:
     cwd = Path(payload["cwd"]) if isinstance(payload.get("cwd"), str) else Path.cwd()
     path = store.goal_path(str(session), cwd)
     goal = store.read_json(path)
-    if goal is None or goal.get("status") not in LIVE:
+    if goal is None or migrate(goal).get("status") not in LIVE:
         return 0
     try:
         return _stop_on_goal(goal, path, payload, cwd)
@@ -396,34 +677,38 @@ def stop(payload: dict[str, Any], fallback_session: str | None) -> int:
 
 
 def _stop_on_goal(goal: dict[str, Any], path: Path, payload: dict[str, Any], cwd: Path) -> int:
-    """Hold the turn, or let it end, and count the stops that changed nothing. `stop_hook_active`
-    is no early return: a held stop sets it on the next turn, so the stall count is the guard."""
+    """Hold the turn, or let it end. `stop_hook_active` is no early return: a held stop sets it
+    on the next turn, so the budget of the waiting set is the guard.
+
+    A parked goal is judged without the running agents, because only a smaller waiting set wakes
+    it, and it prints nothing while it stays parked.
+    """
     named = payload.get("transcript_path")
     named_path = Path(named) if isinstance(named, str) and named else None
     root = named_path.parent.parent if named_path else PROJECTS_ROOT
     transcript = Transcript(goal["session"], root, named_path)
-    verdict, head = judge(goal, cwd, transcript, payload.get("last_assistant_message"))
+    message = payload.get("last_assistant_message")
+    now = datetime.now(UTC)
+    parked = goal["status"] == "parked"
+    verdict, _ = judge(goal, cwd, transcript, message, count_running=not parked)
+    _record_verdict(goal, verdict)
+    if parked:
+        if not wake(goal, verdict, now):
+            store.write_json(path, goal)
+            return 0
+        if verdict.holds:
+            verdict, _ = judge(goal, cwd, transcript, message)
+            _record_verdict(goal, verdict)
+    code, text = decide(goal, verdict, transcript.worked_since_hold, now)
+    store.write_json(path, goal)
+    if text:
+        print(text, file=sys.stderr)
+    return code
+
+
+def _record_verdict(goal: dict[str, Any], verdict: Verdict) -> None:
     goal["last_verdict"] = {**verdict.as_json(), "at": _now()}
     goal["last_error"] = None
-    if not verdict.holds:
-        if verdict.kind == "met":
-            goal["status"] = "met"
-        store.write_json(path, goal)
-        return 0
-    fingerprint = _fingerprint(verdict, head, cwd)
-    if fingerprint == goal.get("fingerprint"):
-        goal["stalls"] = int(goal.get("stalls") or 0) + 1
-    else:
-        goal.update(stalls=0, status="active", fingerprint=fingerprint)
-    if goal["stalls"] >= STUCK_RELEASE:
-        goal.update(stalls=0, status="stuck")
-        store.write_json(path, goal)
-        return 0
-    store.write_json(path, goal)
-    print(
-        STUCK_REASON if goal["stalls"] == STUCK_REPORT else hold_message(verdict), file=sys.stderr
-    )
-    return 2
 
 
 def _candidates(session: str, cwd: Path, root: Path) -> list[Path]:
@@ -486,6 +771,7 @@ def start(args: argparse.Namespace, cwd: Path) -> int:
             )
             return EXIT_CHOOSE
     stems = [store.stem_of(spec) for spec in specs]
+    started = _now()
     goal = {
         "session": session,
         "specs": [str(spec) for spec in specs],
@@ -494,10 +780,15 @@ def start(args: argparse.Namespace, cwd: Path) -> int:
         "codex": args.codex,
         "base": args.base,
         "base_commit": base_commit,
-        "started_at": _now(),
+        "started_at": started,
         "status": "active",
-        "stalls": 0,
-        "fingerprint": None,
+        "best": None,
+        "spent": {},
+        "reported": [],
+        "holds": 0,
+        "progress_at": started,
+        "parked_reason": None,
+        "parked_set": None,
         "last_verdict": None,
         "last_error": None,
     }
@@ -517,7 +808,7 @@ def _goal_or_exit(args: argparse.Namespace, cwd: Path) -> tuple[dict[str, Any], 
     goal = store.read_json(path)
     if goal is None:
         raise SystemExit(f"goal-spec: no goal for session {session}")
-    return goal, path
+    return migrate(goal), path
 
 
 def _fresh(goal: dict[str, Any], args: argparse.Namespace, cwd: Path) -> Verdict:
@@ -531,9 +822,13 @@ def status(args: argparse.Namespace, cwd: Path) -> int:
     verdict = _fresh(goal, args, cwd)
     print(
         f"goal-spec {goal.get('status')} for {', '.join(goal['stems'])} on {store.base_of(goal)} "
-        f"at level {goal.get('level')}, "
-        f"started {goal.get('started_at')}, stalls {goal.get('stalls')}"
+        f"at level {goal.get('level')}, started {goal.get('started_at')}"
     )
+    spent = int(goal["spent"].get(_set_key(waiting_set(verdict)), 0))
+    print(f"parked: {goal.get('parked_reason') or 'none'}")
+    print(f"holds on this waiting set: {spent} of {SET_BUDGET}")
+    print(f"holds in total: {goal['holds']} of {HOLD_CAP}")
+    print(f"last progress: {goal.get('progress_at') or 'never'}")
     print(f"last verdict: {last.get('kind', 'none')} at {last.get('at', 'never')}")
     print(f"last error: {goal.get('last_error') or 'none'}")
     print(f"now: {verdict.kind}")
