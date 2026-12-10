@@ -824,7 +824,7 @@ def status(args: argparse.Namespace, cwd: Path) -> int:
         f"goal-spec {goal.get('status')} for {', '.join(goal['stems'])} on {store.base_of(goal)} "
         f"at level {goal.get('level')}, started {goal.get('started_at')}"
     )
-    spent = int(goal["spent"].get(_set_key(waiting_set(verdict)), 0))
+    spent = int(goal["spent"].get(_budget_key(verdict, waiting_set(verdict)), 0))
     print(f"parked: {goal.get('parked_reason') or 'none'}")
     print(f"holds on this waiting set: {spent} of {SET_BUDGET}")
     print(f"holds in total: {goal['holds']} of {HOLD_CAP}")

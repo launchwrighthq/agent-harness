@@ -309,3 +309,21 @@ def test_status_shows_the_budget_the_total_and_the_last_progress(
         "holds in total: 1 of 30\n"
         f"last progress: {started}\n"
     ) in shown.stdout
+
+
+def test_status_counts_the_holds_of_a_stale_audit_on_its_own_budget(
+    root: Path, transcript: Path, tmp_path: Path
+) -> None:
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, row("R1", "done"))
+    git(root, "commit", "--quiet", "--allow-empty", "-m", "peer landing")
+    held = [stop(root, transcript).returncode for _ in range(2)]
+
+    shown = run(
+        root,
+        [str(HOOK), "status", "--session", SESSION, "--projects-root", str(tmp_path / "projects")],
+    )
+
+    assert held == [2, 2]
+    assert "now: stale-audit\n" in shown.stdout
+    assert "holds on this waiting set: 2 of 8\n" in shown.stdout
