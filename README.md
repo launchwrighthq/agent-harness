@@ -91,6 +91,17 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.8.2
+
+The env layout check accepts key comments in the example file of a pair, such as
+`.env.ci.example`, as the master accepts them. A plain file still holds no comment line.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Key comments in a pair example | `ah env layout` passes one comment line directly above a key in the `.example` of a pair. A comment line anywhere else in that file is L6. A comment line in a plain file, such as `.env.ci`, is still L3. | [docs/env.md](docs/env.md) |
+
+always-loaded rules: +0 bytes against v0.8.1
+
 ## Changes in 0.8.1
 
 The `goal-spec` Stop hook loops while a goal makes progress, and parks a goal that cannot finish.
