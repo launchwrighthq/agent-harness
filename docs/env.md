@@ -216,15 +216,18 @@ The layout rules:
 |---|---|
 | L1 | A block opens with a `# Title` header of 1 to 3 words, with no rule characters and no colon. |
 | L2 | One empty line between two blocks and nowhere else. The file ends in one newline. |
-| L3 | A plain file holds header and key lines only. |
+| L3 | A plain file holds header and key lines only. The example of a pair may also hold key comments. |
 | L4 | A plain file uses the headers and keys of its master, in the master's order. |
 | L5 | The master opens with a generated `#` block. |
-| L6 | A key comment in the master sits directly above its key. |
+| L6 | A key comment in the master or in the example of a pair sits directly above its key. |
 | L7 | No comment on a key line. |
 
 `.env.<n>.example` is the master of `.env.<n>` when the root master holds none of its keys, and
-always for each file of `env.paired` (by default `.env.ci`). Without a master file, the declarations give
-the blocks and the order.
+always for each file of `env.paired` (by default `.env.ci`). That `.env.<n>.example` is the
+example of a pair. Like the master, it may hold one comment line directly above a key line. A
+comment line in it at another place is an L6 finding. Each other plain file, such as `.env.ci` or
+`.env.local`, holds no comment line. Without a master file, the declarations give the blocks and
+the order.
 
 ## Stores
 

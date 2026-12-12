@@ -93,6 +93,9 @@ class FileCheck:
         self.lines, self.ends_in_newline = split_lines(text)
         self.findings: list[Finding] = []
         self.blocks: list[LayoutBlock] = []
+        # The comment lines of a file that is not a master: the line number, and whether a key
+        # line follows in the block.
+        self.comments: list[tuple[int, bool]] = []
         self.run()
 
     def add(self, line: int, rule: str, message: str) -> None:
@@ -183,12 +186,24 @@ class FileCheck:
             if INLINE_COMMENT.search(match.group(2)):
                 self.add(number, "L7", f"key {match.group(1)} carries an inline comment")
         elif line.startswith("#"):
+            above_key = index + 1 < end and KEY_LINE.match(self.lines[index + 1]) is not None
             if not self.master:
-                self.add(number, "L3", "a comment line in a plain file")
-            elif index + 1 >= end or not KEY_LINE.match(self.lines[index + 1]):
+                self.comments.append((number, above_key))
+            elif not above_key:
                 self.add(number, "L6", "a key comment is not directly above its key line")
         elif line.strip():
             self.add(number, "L3", "the line is not a header, a comment or a key line")
+
+    def check_comments(self, *, pair_example: bool) -> None:
+        """The example of a pair may hold a key comment, as the master does.
+
+        Another plain file holds no comment line.
+        """
+        for number, above_key in self.comments:
+            if not pair_example:
+                self.add(number, "L3", "a comment line in a plain file")
+            elif not above_key:
+                self.add(number, "L6", "a key comment is not directly above its key line")
 
 
 def check_order(plain: FileCheck, master: FileCheck) -> None:
@@ -264,8 +279,10 @@ def check_texts(
     root_keys = key_names(master) if master else set()
     for name, check in checks.items():
         example = f"{name}.example"
+        if name != MASTER:
+            check.check_comments(pair_example=is_pair_master(name, checks, root_keys, paired))
         if name == MASTER or is_pair_master(name, checks, root_keys, paired):
-            continue  # a pair master is checked for L1 to L3 and L7 only
+            continue  # a pair master gets no order check
         if is_pair_master(example, checks, root_keys, paired):
             check_order(check, checks[example])
         elif master is not None:
