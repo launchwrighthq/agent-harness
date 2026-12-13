@@ -102,5 +102,83 @@ def test_refuses_an_unknown_mode_with_the_usage(
 
     assert code == 2
     assert capsys.readouterr().err.startswith(
-        "usage: ah land-results files|unaccounted|steps <log>"
+        "usage: ah land-results files|unaccounted|steps|failed|unfinished <log>"
     )
+
+
+STOPPED = {
+    "lint": {
+        "code": 0,
+        "attributable": False,
+        "failedFiles": ["c.test.mts"],
+        "unfinishedFiles": ["e.test.mts"],
+    },
+    "test": {
+        "code": 143,
+        "attributable": False,
+        "failedFiles": ["b.test.mts"],
+        "unfinishedFiles": ["d.test.mts", "a.test.mts"],
+    },
+    "e2e": {"code": 1, "attributable": True, "failedFiles": ["b.test.mts"]},
+}
+
+
+def test_lists_the_unfinished_files_of_every_failed_step_only() -> None:
+    assert land_results.unfinished_files(land_results.checks(record(STOPPED))) == [
+        "a.test.mts",
+        "d.test.mts",
+    ]
+
+
+def test_lists_the_failed_files_of_every_failed_step_without_the_unfinished_ones() -> None:
+    assert land_results.all_failed_files(land_results.checks(record(STOPPED))) == ["b.test.mts"]
+
+
+def test_names_the_unfinished_files_in_the_line_of_their_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = tmp_path / "gate.log"
+    log.write_text(record(STOPPED) + "\n", encoding="utf-8")
+
+    code = land_results.main(["steps", str(log)])
+
+    assert code == 0
+    assert capsys.readouterr().out == (
+        "e2e: exit 1, failed files: b.test.mts\n"
+        "test: exit 143, failed files: b.test.mts, unfinished files: d.test.mts, a.test.mts\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "out"),
+    [("unfinished", "a.test.mts\nd.test.mts\n"), ("failed", "b.test.mts\n")],
+)
+def test_prints_the_files_of_the_unfinished_and_failed_modes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: str, out: str
+) -> None:
+    log = tmp_path / "gate.log"
+    log.write_text(record(STOPPED) + "\n", encoding="utf-8")
+
+    code = land_results.main([mode, str(log)])
+
+    assert code == 0
+    assert capsys.readouterr().out == out
+
+
+def test_reads_a_record_whose_unfinished_files_are_no_list_of_strings_as_none() -> None:
+    bad = {"test": {"code": 143, "attributable": False, "failedFiles": [], "unfinishedFiles": "a"}}
+
+    assert land_results.checks(record(bad)) is land_results.NO_RECORD
+
+
+@pytest.mark.parametrize("mode", ["unfinished", "failed"])
+def test_prints_no_file_for_a_log_without_a_valid_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    log = tmp_path / "gate.log"
+    log.write_text("verify: red\n", encoding="utf-8")
+
+    code = land_results.main([mode, str(log)])
+
+    assert code == 0
+    assert capsys.readouterr().out == ""

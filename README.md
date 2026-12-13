@@ -76,7 +76,7 @@ Run each command as `python3 .claude/agent-harness/bin/ah <command>` in a projec
 | `ah work-status [--repo]` | Reports the work in progress from transcripts, git and saved audits. `--repo` reads git and the store alone. | [docs/work.md](docs/work.md) |
 | `ah branch-audit` | Judges what each worktree, branch and stray folder holds that the base lacks, and prints a prune plan. `--apply --only <ids>` runs the rows the user names. | [docs/work.md](docs/work.md) |
 | `ah worktree add <name> [--from <ref>]`, `ah worktree remove <name>` and `ah worktree claim <name>` | Adds `.claude/worktrees/<name>` of the main checkout on the new branch `<name>` (from `harness.baseBranch`, or `<ref>`), records the agent session that made it, and prints its path. Removes a clean worktree of this repository and keeps its branch. Claims a worktree that has no owner for this session. None takes a path. | [docs/hooks.md](docs/hooks.md) |
-| `ah land-results files\|unaccounted\|steps <log>` | Prints the failed files, the unaccounted steps or one line per failed step of the `verify: failures <json>` record in a gate log, for `lw-land`. `steps` exits 3 for a log with no valid record. | [docs/hooks.md](docs/hooks.md) |
+| `ah land-results files\|unaccounted\|steps\|failed\|unfinished <log>` | Prints the attributable failed files, the unaccounted steps, one line per failed step, the failed files of every failed step, or the unfinished files of every failed step, from the `verify: failures <json>` record in a gate log, for `lw-land`. `steps` exits 3 for a log with no valid record. | [docs/hooks.md](docs/hooks.md) |
 
 The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 

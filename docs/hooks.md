@@ -166,6 +166,25 @@ The land command stops at exit 5 before the merge in each of these cases:
 The two checks of the key names run on every landing, also with `LAND_GATE=0`. A landing in
 another mode works with an empty `gateCommand`.
 
+A red gate whose log holds a valid result record runs once more on the same merged tree, before
+any new merge. A gate that carries its passed steps, such as `devbox verify`, then runs only the
+failed steps, narrowed to their failed and unfinished files. A new merge changes the tree, and
+such a gate then carries nothing.
+
+1. The land command prints `land: attempt <n> of <attempts>: the gate again on the same tree,
+   with no new merge`. The rerun counts as one attempt of `LAND_ATTEMPTS`. With no attempt left,
+   it prints `land: gate: red, and no attempt is left for a rerun on the same tree` instead.
+2. The rerun logs to `<git common dir>/land-gates/<tree id>-<process id>-rerun.log`.
+3. Green on the rerun: the land command prints `land: flaky: <file>` for each failed file of the
+   first record, in every failed step. It appends one line `<UTC time> <commit> <file>` per file
+   to `<git common dir>/land-gates/flaky.log`, and the landing goes on. A first record with no
+   failed file prints `land: gate: green on the rerun, and the first run named no failed file`.
+4. Red on the rerun: the landing goes on as for any red gate, with the record of the rerun.
+   When the base moved, it merges the base again. Else the probe runs, or the landing stops.
+
+A gate log with no valid record skips the rerun. The prune of gate marks older than 7 days
+keeps `flaky.log`.
+
 A red gate prints its report on stderr in this order:
 
 1. The failed steps of the result record (see [The gate result record](#the-gate-result-record)).
@@ -174,14 +193,22 @@ A red gate prints its report on stderr in this order:
 2. The output of `land.explainCommand`, after the line `land: explain: <command>`. This step
    runs only when the landing stops. A command that fails adds
    `land: explain: the command failed (exit <n>). The gate verdict stays.`
-3. The last 30 lines of the gate log, then the line that names the whole log. The landing stops
-   at exit 2.
+3. The last 30 lines of the gate log, then the rerun lines, then the line that names the whole
+   log. The landing stops at exit 2. The rerun lines are these:
+   - `land: rerun the failed files: devbox probe --record <files>`, with the files of
+     `ah land-results failed`.
+   - `land: rerun the gate on the same tree for the unfinished files <files>: <gate command>`,
+     with the files of `ah land-results unfinished`. `devbox probe` refuses an unfinished file,
+     and a gate on the same tree resumes it.
+
+   A record with no failed file prints no probe line. A record with no unfinished file prints no
+   gate line.
 
 The lines of step 1 are one of these:
 
 | Gate log | Lines |
 |---|---|
-| A valid record with a failed step | `land: gate: red at these steps of the result record:`, then one line per failed step: `land:   <step>: exit <code>, failed files: <a>, <b>` or `land:   <step>: exit <code>, no failed file`. |
+| A valid record with a failed step | `land: gate: red at these steps of the result record:`, then one line per failed step: `land:   <step>: exit <code>, failed files: <a>, <b>` or `land:   <step>: exit <code>, no failed file`. A step with unfinished files adds `, unfinished files: <c>, <d>`. |
 | A valid record with no failed step | `land: gate: the result record names no failed step` |
 | No valid record | `land: gate: the log has no result record` |
 | A log that cannot be read | `land: gate: the result record of <log> could not be read. <error>` |
@@ -209,6 +236,7 @@ an object with these fields:
 | `code` | integer | The exit code of the step. `0` is a step that passed. A step with no `code` reads as failed, and its line says `exit unknown`. |
 | `attributable` | boolean | `true` when `failedFiles` names every failure of the step, so a run of those files alone gives the same verdict. A step with no `attributable` reads as `false`. |
 | `failedFiles` | list of strings | The files that failed, as paths that the probe command takes as arguments. The field is required. An empty list is valid. |
+| `unfinishedFiles` | list of strings | The files that a stopped run did not finish. The field is optional. The rerun line of exit 2 names them apart from the failed files. |
 
 These rules decide which record counts:
 
@@ -217,7 +245,8 @@ These rules decide which record counts:
 - A line that starts with `verify: refused result record:` voids every record of the log,
   wherever the line stands. A gate tool prints it when it does not trust its own record.
 - A record is not valid when the text after the prefix is no JSON, when the JSON is no object,
-  or when a step has no `failedFiles` list of strings.
+  when a step has no `failedFiles` list of strings, or when its `unfinishedFiles` is no list of
+  strings.
 - A log with no valid record reads as one failed step named `gate` with the code 1, not
   attributable, with no file.
 
@@ -227,13 +256,17 @@ These rules decide which record counts:
 |---|---|---|
 | `files` | The failed files of the attributable steps, one per line, sorted, each one once. | Nothing. Exit 0. |
 | `unaccounted` | The steps whose code is not 0 and that are not attributable, one per line, sorted. | The one line `gate`. Exit 0. |
-| `steps` | One line per step whose code is not 0, sorted by step name: `<step>: exit <code>, failed files: <a>, <b>` or `<step>: exit <code>, no failed file`. The files keep the order of the record. | Nothing. Exit 3. |
+| `steps` | One line per step whose code is not 0, sorted by step name: `<step>: exit <code>, failed files: <a>, <b>` or `<step>: exit <code>, no failed file`, then `, unfinished files: <c>, <d>` when the step has some. The files keep the order of the record. | Nothing. Exit 3. |
+| `failed` | The failed files of every step whose code is not 0, attributable or not, one per line, sorted, each one once. | Nothing. Exit 0. |
+| `unfinished` | The unfinished files of every step whose code is not 0, one per line, sorted, each one once. | Nothing. Exit 0. |
 
 The command exits 2 with its usage for another mode word. It exits 1 with
 `ah land-results: cannot read the gate log <log>: <error>` for a file that it cannot read.
 
-The land command uses the record in two places. On every red gate it prints the lines of
-`steps`. With `land.probeCommand` set, a step of `unaccounted` stops the landing, because no
+The land command uses the record in these places. On every red gate it prints the lines of
+`steps`. A valid record starts the rerun on the same tree, and the files of `failed` in the
+first record are the flaky files of a green rerun. The files of `failed` and `unfinished` go into
+the rerun lines of exit 2. With `land.probeCommand` set, a step of `unaccounted` stops the landing, because no
 probe can run that step again on the base. Else the files of `files` go to the probe command
 as arguments. The probe command prints its own record in the same format and exits 1 for a
 test verdict. The landing goes on only when each failed file of the gate is a failed file of an

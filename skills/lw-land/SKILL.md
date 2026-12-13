@@ -38,7 +38,8 @@ merge. It does not allow a push to origin, a deploy or an account action.
    Each `page:` line links the page of a landed spec in the base checkout. Report that link, not
    the worktree link, because the worktree page goes away with the worktree.
 5. When a `(red on the merged base too)` line names files, report them: the gate was red, and
-   the landing added none of its failures.
+   the landing added none of its failures. When `flaky:` lines name files, report them: each
+   file failed, then passed the rerun on the same tree, and the landing went on.
 6. After a landing, the branch and its worktree stay. Run the `lw-branch-audit` skill to see
    whether they are safe to delete. Delete only what the user names. `ah worktree remove <name>`
    removes a clean worktree and keeps its branch. With `removeWorktree = true`, the land command
@@ -49,7 +50,7 @@ merge. It does not allow a push to origin, a deploy or an account action.
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | landed | Report level `merged`. |
-| 2 | the gate is red | Read the lines of the failed steps, then the output of the explain command, then the log tail. Reproduce the failing check with `harness.testCommand` on the files the lines name, or with the gate command when it is empty. Fix it, land again. |
+| 2 | the gate is red | Read the lines of the failed steps, then the output of the explain command, then the log tail. Never run the full gate or a full step again only to read its output: read `devbox result --log <step>`, then run the command of the `land: rerun the failed files:` line. For unfinished files, run the command of the `land: rerun the gate on the same tree` line, which resumes them. Without devbox, reproduce the failing check with `harness.testCommand` on the failed files. Fix it, land again. |
 | 3 | a merge conflict, or the after-merge command failed | Resolve it in the worktree, commit, land again. |
 | 4 | the push did not land | Report the paths it names and wait for that session. |
 | 5 | this checkout cannot land | Do what the message says (commit first, git config, gate command, gate mode, commit address). |
@@ -81,6 +82,20 @@ Another mark covers its own mode only. An unknown mode stops at exit 5 with the 
 On each red gate, the land command prints one line per failed step of the
 `verify: failures <json>` record: the step, its exit code and its failed files. A log with no
 valid record gives the line `gate: the log has no result record`.
+
+A red gate whose log holds a valid record runs once more on the same merged tree, with no new
+merge. A gate such as `devbox verify` then carries the passed steps and runs only the failed
+files. This rerun counts as one attempt of `LAND_ATTEMPTS`. A log with no valid record skips
+it. After a red rerun, `probeCommand` reads the record of the rerun.
+
+| Rerun | The land command |
+|---|---|
+| green | Prints `land: flaky: <file>` for each file that failed first, appends each one to `<git common dir>/land-gates/flaky.log` with the date and the commit, and lands. |
+| red, and the base moved | Merges the base again. |
+| red, and the base did not move | Stops at exit 2. The line `land: rerun the failed files: devbox probe --record <files>` names the failed files of the last record. The line `land: rerun the gate on the same tree for the unfinished files <files>: <gate command>` names its unfinished files, which `devbox probe` refuses. |
+
+`devbox result --failed-files` prints the failed files of the newest gate, then each unfinished
+file with the suffix ` (unfinished)`. Pass only the lines without the suffix to `devbox probe`.
 
 The land command needs `receive.denyCurrentBranch = updateInstead`, `core.bare = false` and an
 absolute `core.hooksPath` that holds the `push-to-checkout` hook (the dispatcher, with the

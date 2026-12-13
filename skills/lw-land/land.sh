@@ -147,7 +147,7 @@ green_mode=""
 # A `full` mark covers every mode. Another mark covers its own mode only.
 # A redirect and never a pipe: a pipeline reports the last command's status, not the gate's.
 gate() {
-  local tree marker log
+  local tree marker log suffix=${1:+-$1}
   tree=$(git rev-parse 'HEAD^{tree}')
   marker=$(gate_mark "$tree" "$gate_mode")
   green_mode=""
@@ -166,9 +166,10 @@ gate() {
     return 0
   fi
   mkdir -p "$gate_marks"
-  find "$gate_marks" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || say "gate: could not prune old gate marks"
+  find "$gate_marks" -maxdepth 1 -type f ! -name flaky.log -mtime +7 -delete 2>/dev/null ||
+    say "gate: could not prune old gate marks"
   # Per process too: two landings of one tree would otherwise write one log.
-  log="$gate_marks/$tree-$$.log"
+  log="$gate_marks/$tree-$$$suffix.log"
   say "gate: $gate_command, logging to $log"
   # A gate that can end early with exit 0, such as a cancelled run, proves green with a line.
   if (cd "$root" && LAND_MERGED_BASE=$merged LAND_ROOT=$root bash -c "$gate_command") >"$log" 2>&1; then
@@ -222,6 +223,58 @@ explain() {
   (cd "$root" && LAND_GATE_LOG=$log LAND_ROOT=$root bash -c "$explain_command") >&2
   verdict=$?
   [[ $verdict -eq 0 ]] || say "explain: the command failed (exit $verdict). The gate verdict stays." >&2
+}
+
+# A red gate with a result record runs once more on the same tree, before any new merge. A gate
+# that carries its passed steps, such as `devbox verify`, then runs only the failed ones. A new
+# merge changes the tree, and the gate can carry nothing. The rerun counts as one attempt.
+rerun_on_same_tree() {
+  local first=$gate_log
+  results steps "$first" >/dev/null 2>&1 || return 1
+  if [[ $attempt -ge $ATTEMPTS ]]; then
+    say "gate: red, and no attempt is left for a rerun on the same tree"
+    return 1
+  fi
+  attempt=$((attempt + 1))
+  say "attempt $attempt of $ATTEMPTS: the gate again on the same tree, with no new merge"
+  if gate rerun; then
+    log_flaky "$first"
+    return 0
+  fi
+  failed_steps "$gate_log"
+  return 1
+}
+
+# A failure that passes the rerun on the same tree lands. Each of its files goes to `flaky.log`
+# with the date and the commit, so the operator can fix it at its cause.
+log_flaky() {
+  local first=$1 file stamp commit named=0
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  commit=$(git rev-parse HEAD)
+  while IFS= read -r file; do
+    [[ -n $file ]] || continue
+    say "flaky: $file"
+    printf '%s %s %s\n' "$stamp" "$commit" "$file" >>"$gate_marks/flaky.log"
+    named=1
+  done < <(results failed "$first")
+  [[ $named -eq 1 ]] || say "gate: green on the rerun, and the first run named no failed file"
+}
+
+# The narrow rerun of the failed files, so that nobody runs the full gate or a full step again
+# only to read its output. The probe refuses an unfinished file, and a gate on the same tree
+# resumes it instead.
+rerun_line() {
+  local file
+  local -a failed=() unfinished=()
+  while IFS= read -r file; do
+    [[ -z $file ]] || failed+=("$(printf '%q' "$file")")
+  done < <(results failed "$1")
+  while IFS= read -r file; do
+    [[ -z $file ]] || unfinished+=("$file")
+  done < <(results unfinished "$1")
+  [[ ${#failed[@]} -eq 0 ]] || say "rerun the failed files: devbox probe --record ${failed[*]}" >&2
+  [[ ${#unfinished[@]} -eq 0 ]] ||
+    say "rerun the gate on the same tree for the unfinished files ${unfinished[*]}: $gate_command" >&2
 }
 
 # The base can be red, and its failures are not the branch's to fix. Run the failed files again
@@ -483,7 +536,9 @@ trap 'rm -f "$report"' EXIT
 landed=0
 carry=0
 
-for attempt in $(seq 1 "$ATTEMPTS"); do
+attempt=0
+while [[ $attempt -lt $ATTEMPTS ]]; do
+  attempt=$((attempt + 1))
   say "attempt $attempt of $ATTEMPTS: branch $branch, $base at $(git rev-parse --short "$base")"
 
   # Resolved BEFORE the merge, and merged by SHA: a peer moving the base between the two would
@@ -511,8 +566,10 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
 
   gate_green=1
   if ! gate; then
-    gate_green=0
     failed_steps "$gate_log"
+    rerun_on_same_tree || gate_green=0
+  fi
+  if [[ $gate_green == 0 ]]; then
     unaccounted=""
     [[ -z $probe_command ]] || unaccounted=$(results unaccounted "$gate_log") ||
       die "the gate is red, and its log $gate_log could not be read." 2
@@ -524,6 +581,7 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     else
       explain "$gate_log"
       tail -30 "$gate_log" >&2
+      rerun_line "$gate_log"
       if [[ -n $unaccounted ]]; then
         printf 'land:   %s\n' $unaccounted >&2
         die "the gate failed at the steps above, which no probe can attribute to $base." 2

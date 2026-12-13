@@ -724,7 +724,7 @@ def test_prints_the_explain_output_between_the_steps_and_the_log_tail(tmp_path: 
 
     assert done.returncode == 2, done.stdout + done.stderr
     explained = re.search(
-        rf"^explained \S+/land-gates/[0-9a-f]{{40}}-[0-9]+\.log in {re.escape(str(tree))}$",
+        rf"^explained \S+/land-gates/[0-9a-f]{{40}}-[0-9]+-rerun\.log in {re.escape(str(tree))}$",
         done.stderr,
         re.MULTILINE,
     )
@@ -863,3 +863,134 @@ def test_refuses_a_remove_worktree_value_that_is_no_boolean_before_the_merge(
     assert "land: harness.land.removeWorktree is always. Set it to true or false.\n" in done.stderr
     assert git(repo, "rev-parse", "trunk") != git(tree, "rev-parse", "HEAD")
     assert tree.is_dir()
+
+
+# Each gate run appends the tree it gates to $OUT.
+LOG_TREE = "git rev-parse 'HEAD^{tree}' >> \"$OUT\"\n"
+FLAKY_GATE = (
+    LOG_TREE + 'if [ ! -f "$MARK" ]; then\n'
+    '  touch "$MARK"\n'
+    "  " + failures("test", "true", '"t/flaky.sh"') + "  exit 1\n"
+    "fi\n"
+)
+STOPPED_STEPS = {
+    "test": {
+        "code": 143,
+        "attributable": False,
+        "failedFiles": ["t/b.sh"],
+        "unfinishedFiles": ["t/a.sh"],
+    }
+}
+STOPPED_GATE = f"echo 'verify: failures {json.dumps(STOPPED_STEPS)}'\nexit 1\n"
+MONTH = 30 * 86400
+
+
+def gated_trees(out: Path) -> list[str]:
+    return out.read_text(encoding="utf-8").splitlines()
+
+
+def test_lands_a_failure_that_passes_the_rerun_on_the_same_tree_and_logs_it_as_flaky(
+    tmp_path: Path,
+) -> None:
+    repo, tree = make_repo(tmp_path, "sh gate.sh")
+    commit(repo, "gate.sh", FLAKY_GATE)
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out), MARK=str(tmp_path / "failed-once"))
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    first, rerun = gated_trees(out)
+    assert first == rerun
+    assert "land: attempt 2 of 3: the gate again on the same tree, with no new merge\n" in (
+        done.stdout
+    )
+    assert "land: flaky: t/flaky.sh\n" in done.stdout
+    landed = git(repo, "rev-parse", "trunk")
+    assert landed == git(tree, "rev-parse", "HEAD")
+    flaky = (repo / ".git" / "land-gates" / "flaky.log").read_text(encoding="utf-8")
+    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ {landed} t/flaky\.sh\n", flaky), flaky
+
+
+def test_merges_a_moved_base_only_after_the_rerun_on_the_same_tree_is_red(
+    tmp_path: Path,
+) -> None:
+    repo, tree = make_repo(tmp_path, "sh gate.sh")
+    commit(repo, "index.txt", INDEX)
+    commit(repo, "gate.sh", LOG_TREE + MOVE_BASE + RED_GATE)
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out), MARK=str(tmp_path / "moved"), CHECKOUT=str(repo))
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    first, rerun, merged_again = gated_trees(out)
+    assert first == rerun
+    assert merged_again != first
+    assert "land: gate: red, and trunk moved. Merging it again" in done.stdout
+    assert "flaky" not in done.stdout + done.stderr
+
+
+def test_counts_the_rerun_on_the_same_tree_as_one_attempt(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "sh gate.sh")
+    commit(repo, "index.txt", INDEX)
+    commit(repo, "gate.sh", LOG_TREE + MOVE_BASE + RED_GATE)
+    out = tmp_path / "out.txt"
+
+    done = land(
+        tree, OUT=str(out), MARK=str(tmp_path / "moved"), CHECKOUT=str(repo), LAND_ATTEMPTS="2"
+    )
+
+    assert done.returncode == 4, done.stdout + done.stderr
+    first, rerun = gated_trees(out)
+    assert first == rerun
+    assert "land: gave up after 2 attempts. Nothing was changed.\n" in done.stderr
+
+
+def test_stops_with_a_probe_of_the_failed_files_and_a_gate_rerun_for_the_unfinished_ones(
+    tmp_path: Path,
+) -> None:
+    repo, tree = make_repo(tmp_path, "sh gate.sh")
+    commit(repo, "gate.sh", LOG_TREE + STOPPED_GATE)
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out))
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    first, rerun = gated_trees(out)
+    assert first == rerun
+    assert "land:   test: exit 143, failed files: t/b.sh, unfinished files: t/a.sh\n" in (
+        done.stderr
+    )
+    assert "land: rerun the failed files: devbox probe --record t/b.sh\n" in done.stderr
+    assert (
+        "land: rerun the gate on the same tree for the unfinished files t/a.sh: sh gate.sh\n"
+        in done.stderr
+    )
+    assert git(repo, "rev-parse", "trunk") != git(tree, "rev-parse", "HEAD")
+
+
+def test_skips_the_rerun_for_a_gate_log_without_a_result_record(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "sh gate.sh")
+    commit(repo, "gate.sh", 'echo run >> "$OUT"\nexit 1\n')
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out))
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert out.read_text(encoding="utf-8") == "run\n"
+    assert "the gate again on the same tree" not in done.stdout
+    assert "rerun the failed files" not in done.stderr
+
+
+def test_keeps_the_flaky_log_when_it_prunes_old_gate_marks(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "true")
+    marks = repo / ".git" / "land-gates"
+    marks.mkdir()
+    flaky = marks / "flaky.log"
+    flaky.write_text("2026-01-01T00:00:00Z 0000 t/old.sh\n", encoding="utf-8")
+    old = flaky.stat().st_mtime - MONTH
+    os.utime(flaky, (old, old))
+
+    done = land(tree)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert flaky.read_text(encoding="utf-8") == "2026-01-01T00:00:00Z 0000 t/old.sh\n"
