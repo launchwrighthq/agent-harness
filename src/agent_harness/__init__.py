@@ -1,6 +1,6 @@
 """agent-harness: agent skills, hooks, rules and an installer for any git repository."""
 
-__version__ = "0.8.2"
+__version__ = "0.8.3"
 
 
 class HarnessError(Exception):

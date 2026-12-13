@@ -91,6 +91,20 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.8.3
+
+A red landing reruns the gate on the same merged tree before it merges a moved base, so a gate
+that carries its passed steps runs only the failed ones. A failure that passes that rerun lands
+and goes to a flaky log.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Same-tree rerun | A red gate whose log holds a `verify: failures` record runs once more on the same tree, with no new merge. The rerun counts as one attempt of `LAND_ATTEMPTS`. Red again: the landing merges a moved base, or exits 2. | [skills/lw-land/SKILL.md](skills/lw-land/SKILL.md) |
+| Flaky log | Green on the rerun: the landing prints `flaky: <file>` for each failed file of the first record and appends it with the time and the commit to `land-gates/flaky.log` in the common git dir. | [docs/hooks.md](docs/hooks.md) |
+| Rerun line | On exit 2 the landing prints `devbox probe --record <files>` for the failed files, and the gate command for unfinished files. `ah land-results` accepts the `unfinishedFiles` key and gains the `failed` and `unfinished` modes. | [docs/hooks.md](docs/hooks.md) |
+
+always-loaded rules: +0 bytes against v0.8.2
+
 ## Changes in 0.8.2
 
 The env layout check accepts key comments in the example file of a pair, such as
