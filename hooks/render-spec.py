@@ -2,14 +2,15 @@
 """Render a spec to its HTML page, whatever wrote the Markdown.
 
 PostToolUse on Write and Edit renders the page when the file appears. A matcher on tool names
-cannot see a heredoc, a `sed -i` or a script, so Stop compares each changed spec with its page
-and renders a missing or stale page. Stop also holds the turn (exit 2) when a page link of the
-reply opens nothing, and names the checkout that holds the page: the page folder stays out of
-git. The renderer is the engine beside this hook, so the payload never picks the code that runs.
-A render goes only into `CLAUDE_PROJECT_DIR` or one of its `.claude/worktrees/`. A failed render
-is reported, so a spec with no `Date:` or `Status:` line is named on the first write. The spec
-folders and the page folder come from `[specs]`. A spec folder can sit in a nested repository of
-the project, also through a link in a worktree: the project's config renders its files.
+cannot see a heredoc, a `sed -i` or a script, so Stop compares each changed spec that a tool call
+of this session named with its page, and renders a missing or stale page. Stop also holds the
+turn (exit 2) when a page link of the reply opens nothing, and names the checkout that holds the
+page: the page folder stays out of git. The renderer is the engine beside this hook, so the
+payload never picks the code that runs. A render goes only into `CLAUDE_PROJECT_DIR` or one of
+its `.claude/worktrees/`. A failed render is reported, so a spec with no `Date:` or `Status:`
+line is named on the first write. The spec folders and the page folder come from `[specs]`. A
+spec folder can sit in a nested repository of the project, also through a link in a worktree:
+the project's config renders its files.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from agent_harness import HarnessError, config, reply  # noqa: E402
-from agent_harness.spec import layout, render, repos  # noqa: E402
+from agent_harness.spec import layout, own_writes, render, repos  # noqa: E402
 
 # A folder's own README describes the folder. It has no header block and is not a spec.
 NOT_A_SPEC = frozenset({"README.md"})
@@ -380,7 +381,9 @@ def stop(payload: dict[str, Any], project_root: Path) -> tuple[int, str | None]:
     # A made-up child, so `root_for` tests `cwd` itself and not only its parents.
     root = root_for(cwd / "x", project_root)
     lines: list[str] = []
-    for source in [] if root is None else unrendered(root, session_started(payload)):
+    changed = [] if root is None else unrendered(root, session_started(payload))
+    # Another session's spec stays out: its render line, a failure too, would wake this session.
+    for source in own_writes.written(payload.get("transcript_path"), changed):
         line = safe_render(project_root, root, source) if root is not None else None
         if line is not None:
             lines.append(line)

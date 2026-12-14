@@ -301,3 +301,79 @@ def test_leaves_a_file_of_an_unconfigured_nested_repository_unrendered(root: Pat
 
     assert done.stdout == ""
     assert not (other / "docs/specs/dist/a.html").exists()
+
+
+BROKEN = "# No header block\n\n## 1. Scope\n\nOne line.\n"
+
+
+def transcript(path: Path, *calls: tuple[str, dict[str, str]]) -> Path:
+    """A Claude Code transcript that starts before every test file and holds these tool calls."""
+    records = [{"type": "user", "timestamp": "2000-01-01T00:00:00Z", "message": {"content": "go"}}]
+    records += [
+        {
+            "type": "assistant",
+            "timestamp": "2000-01-01T00:00:01Z",
+            "message": {
+                "content": [{"type": "tool_use", "id": f"t{n}", "name": name, "input": args}]
+            },
+        }
+        for n, (name, args) in enumerate(calls)
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return path
+
+
+def stop_in(root: Path, session: Path) -> subprocess.CompletedProcess[str]:
+    payload = {"hook_event_name": "Stop", "last_assistant_message": "done"}
+    return hook(root, {**payload, "transcript_path": str(session)})
+
+
+def test_leaves_the_broken_spec_of_another_session_out_of_the_end_of_the_turn(
+    root: Path, tmp_path: Path
+) -> None:
+    mine = write(root, "docs/specs/2026-01-01-mine.md", SPEC)
+    write(root, "docs/specs/2026-01-01-theirs.md", BROKEN)
+    command = f"cat > docs/specs/{mine.name} <<'EOF'"
+    session = transcript(tmp_path / "s.jsonl", ("Bash", {"command": command}))
+
+    done = stop_in(root, session)
+
+    assert done.returncode == 0, done.stderr
+    assert "theirs" not in done.stdout
+    assert "Rendered the spec" in done.stdout
+    assert (root / "docs/specs/dist/2026-01-01-mine.html").is_file()
+    assert not (root / "docs/specs/dist/2026-01-01-theirs.html").exists()
+
+
+def test_counts_a_spec_that_a_subagent_of_the_session_wrote(root: Path, tmp_path: Path) -> None:
+    spec = write(root, "docs/specs/2026-01-01-agent.md", SPEC)
+    session = transcript(tmp_path / "s.jsonl")
+    transcript(tmp_path / "s/subagents/agent-a1.jsonl", ("Write", {"file_path": str(spec)}))
+
+    done = stop_in(root, session)
+
+    assert "Rendered the spec" in done.stdout
+    assert (root / "docs/specs/dist/2026-01-01-agent.html").is_file()
+
+
+def test_counts_no_spec_that_the_session_only_read(root: Path, tmp_path: Path) -> None:
+    spec = write(root, "docs/specs/2026-01-01-read.md", SPEC)
+    session = transcript(tmp_path / "s.jsonl", ("Read", {"file_path": str(spec)}))
+
+    done = stop_in(root, session)
+
+    assert done.stdout == ""
+    assert not (root / "docs/specs/dist/2026-01-01-read.html").exists()
+
+
+def test_renders_every_changed_spec_when_the_transcript_holds_no_tool_call(
+    root: Path, tmp_path: Path
+) -> None:
+    write(root, "docs/specs/2026-01-01-any.md", SPEC)
+    session = transcript(tmp_path / "s.jsonl")
+
+    done = stop_in(root, session)
+
+    assert "Rendered the spec" in done.stdout
+    assert (root / "docs/specs/dist/2026-01-01-any.html").is_file()
