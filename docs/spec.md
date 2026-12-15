@@ -367,7 +367,7 @@ The header is the `key: value` lines before the first message line. Each field a
 | `> <text>` | A message from the acting user, on the right. A leading `/command` takes the link colour. |
 | `< <text>` | A message from the bot, on the left. |
 | `~ <text>` | The bot edits its message. The new text shows as a bot message with an `edited` mark. A bot message must sit above it. |
-| `> press: <label>` | The user pressed that button of a keyboard above. A small centred line shows the label. |
+| `> press: <label>` | The user pressed that button of a keyboard above. The chat shows no line for it, as in Telegram: the button gets the pressed look. |
 | `! <text>` | The notice that a press showed, as a dark toast. |
 | Indented `[A] [B]` | One inline keyboard row of the `<` or `~` line above. `[A](https://...)` is a URL button with an arrow mark. |
 | Indented other text | One more line of the message above. |
@@ -428,8 +428,11 @@ caption: The board at phone width, inside Telegram, and at desktop width
   links pictures takes the same `data:` path as an image.
 - An `.mp4` or `.webm` asset shows as a video with controls.
 - An asset with any other extension refuses the render.
-- The frames and the Mini App header take no input. The only control on the block is the locale
-  switch.
+- The frames and the Mini App header take no input. The controls of the block are the locale
+  switch and the zoom.
+- A click on a frame opens it in the page gallery, fitted to the window. A second click shows the
+  real viewport size, and `Escape` closes the gallery. A picture frame opens the picture alone, as
+  an article image does. The layout in the gallery takes no input either.
 
 The frame table is `FRAMES` in `src/agent_harness/spec/blocks/device_frames.py`: the name, the
 viewport and the chrome of each frame. A native app frame later adds a row there, with no new

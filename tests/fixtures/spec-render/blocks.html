@@ -438,9 +438,9 @@ html:not(.lw-js) .code-group > .code-head{display:none}
 .lw-badge-warn{color:var(--lw-badge-warn);background:var(--lw-badge-warn-soft);border-color:color-mix(in srgb,var(--lw-badge-warn) 30%,transparent)}
 .lw-badge-danger{color:var(--lw-badge-danger);background:var(--lw-badge-danger-soft);border-color:color-mix(in srgb,var(--lw-badge-danger) 30%,transparent)}
 
-:root{--tg-wall:#cdddea;--tg-in:#ffffff;--tg-out:#e1fec6;--tg-ink:#0f0f0f;--tg-sub:#8a9299;--tg-link:#3390ec;--tg-key:rgba(28,48,66,.36);--tg-toast:rgba(0,0,0,.72)}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-toast:rgba(0,0,0,.82)}}
-:root[data-theme="dark"]{--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-toast:rgba(0,0,0,.82)}
+:root{--tg-wall:#cdddea;--tg-in:#ffffff;--tg-out:#e1fec6;--tg-ink:#0f0f0f;--tg-sub:#8a9299;--tg-link:#3390ec;--tg-key:rgba(28,48,66,.36);--tg-key-on:rgba(28,48,66,.62);--tg-toast:rgba(0,0,0,.72)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-key-on:rgba(255,255,255,.3);--tg-toast:rgba(0,0,0,.82)}}
+:root[data-theme="dark"]{--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-key-on:rgba(255,255,255,.3);--tg-toast:rgba(0,0,0,.82)}
 
 .lw-tg{width:390px;max-width:100%;margin:0 0 1.6rem;border:1px solid var(--rule);
   border-radius:12px;overflow:hidden;box-shadow:var(--shadow);font-family:var(--sans)}
@@ -469,10 +469,7 @@ html:not(.lw-js) .code-group > .code-head{display:none}
   font-weight:500;line-height:1.3;padding:.45rem .3rem;border-radius:8px;cursor:default;
   overflow-wrap:anywhere}
 .lw-tg-url::after{content:" \2197";font-size:.75em}
-.lw-tg-press{align-self:center}
-.lw-tg-press span{display:inline-block;background:var(--tg-key);color:#fff;font-size:.75rem;
-  line-height:1.4;padding:.1rem .6rem;border-radius:10px}
-.lw-tg-press span::before{content:"\25B8\00a0"}
+.lw-tg-pressed{background:var(--tg-key-on);box-shadow:inset 0 0 0 2px rgba(255,255,255,.7)}
 .lw-tg-toast{align-self:center;max-width:82%;background:var(--tg-toast);color:#fff;
   font-size:.84rem;line-height:1.4;text-align:center;padding:.5rem .9rem;border-radius:10px;
   box-shadow:0 4px 12px rgba(0,0,0,.2)}
@@ -490,8 +487,9 @@ html:not(.lw-js) .code-group > .code-head{display:none}
 .lw-tg-frame .lw-pane{flex:1;display:flex;flex-direction:column}
 
 
-.dv-block{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;--dv-head-sub:#8a9299;
-  --dv-head-link:#3390ec;--dv-head-rule:#e6edeb;margin:0 0 1.6rem}
+.dv-block,.dv-zoom{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;
+  --dv-head-sub:#8a9299;--dv-head-link:#3390ec;--dv-head-rule:#e6edeb}
+.dv-block{margin:0 0 1.6rem}
 .dv-head{display:flex;align-items:center;gap:1rem;margin:0 0 .9rem;
   padding:.35rem .5rem .35rem .9rem;background:var(--sunk);border:1px solid var(--rule-soft);
   border-radius:6px}
@@ -541,8 +539,11 @@ article > .dv-block{max-width:min(100%,58rem)}
   background:var(--sunk)}
 .dv-missing .missing-asset{margin:0}
 @media print{.dv-viewport{overflow:hidden}}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .dv-block{--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;--dv-head-rule:#0e1621}}
-:root[data-theme="dark"] .dv-block{--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;--dv-head-rule:#0e1621}
+.dv-frame > :first-child{cursor:zoom-in}
+.dv-zoom .stage > *{flex:none;margin:auto;cursor:zoom-in}
+.dv-zoom.is-zoomed .stage > *{cursor:zoom-out}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) :is(.dv-block,.dv-zoom){--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;--dv-head-rule:#0e1621}}
+:root[data-theme="dark"] :is(.dv-block,.dv-zoom){--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;--dv-head-rule:#0e1621}
 
 </style>
 </head>
@@ -626,11 +627,11 @@ article > .dv-block{max-width:min(100%,58rem)}
 <p>A label block alone shows its label as the title.</p>
 <div class="code" data-lang="sh"><div class="code-head"><span class="title">Shell</span></div><pre><code class="language-sh"><span class="tk-f">echo</span> <span class="tk-s">"a label block alone"</span></code></pre></div>
 <h2 id="3-chat" class="h2"><span class="eyebrow">3. </span>Chat</h2>
-<figure class="lw-tg" data-lw-group="locale"><div class="lw-tg-head"><div class="lw-tg-ava" aria-hidden="true">S</div><div><div class="lw-tg-name">Status Bot</div><div class="lw-tg-sub">bot</div></div><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="en" aria-selected="true">EN</button><button type="button" class="lw-tab" role="tab" data-lw-tab="ru" aria-selected="false">RU</button></div></div><div class="lw-pane" data-lw-pane="en"><span class="lw-pane-label">EN</span><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out"><span class="lw-tg-cmd">/alerts</span> level critical<span class="lw-tg-time">12:04</span></div><div class="lw-tg-msg lw-tg-in">This chat now gets <strong>critical</strong> events only. Press <kbd class="lw-kbd">Ctrl+C</kbd> to copy.<br>Quiet hours stay off.<span class="lw-tg-time">12:04</span></div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Level: warning</span><span class="lw-tg-key">Level: info</span></div><div class="lw-tg-row"><span class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Open the board</span></div></div><div class="lw-tg-press"><span>Level: info</span></div><div class="lw-tg-toast">Level set to info.</div><div class="lw-tg-msg lw-tg-in">This chat now gets <strong>info</strong> events and above.<span class="lw-tg-time">edited 12:04</span></div></div></div><div class="lw-pane" data-lw-pane="ru"><span class="lw-pane-label">RU</span><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out"><span class="lw-tg-cmd">/alerts</span> level critical<span class="lw-tg-time">12:04</span></div><div class="lw-tg-msg lw-tg-in">Этот чат теперь получает только события <strong>critical</strong>. Нажмите <kbd class="lw-kbd">Ctrl+C</kbd>.<br>Тихие часы выключены.<span class="lw-tg-time">12:04</span></div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Уровень: warning</span><span class="lw-tg-key">Уровень: info</span></div><div class="lw-tg-row"><span class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Открыть доску</span></div></div><div class="lw-tg-press"><span>Уровень: info</span></div><div class="lw-tg-toast">Уровень: info.</div><div class="lw-tg-msg lw-tg-in">Этот чат теперь получает события <strong>info</strong> и выше.<span class="lw-tg-time">edited 12:04</span></div></div></div></figure>
+<figure class="lw-tg" data-lw-group="locale"><div class="lw-tg-head"><div class="lw-tg-ava" aria-hidden="true">S</div><div><div class="lw-tg-name">Status Bot</div><div class="lw-tg-sub">bot</div></div><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="en" aria-selected="true">EN</button><button type="button" class="lw-tab" role="tab" data-lw-tab="ru" aria-selected="false">RU</button></div></div><div class="lw-pane" data-lw-pane="en"><span class="lw-pane-label">EN</span><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out"><span class="lw-tg-cmd">/alerts</span> level critical<span class="lw-tg-time">12:04</span></div><div class="lw-tg-msg lw-tg-in">This chat now gets <strong>critical</strong> events only. Press <kbd class="lw-kbd">Ctrl+C</kbd> to copy.<br>Quiet hours stay off.<span class="lw-tg-time">12:04</span></div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Level: warning</span><span class="lw-tg-key lw-tg-pressed">Level: info</span></div><div class="lw-tg-row"><span class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Open the board</span></div></div><div class="lw-tg-toast">Level set to info.</div><div class="lw-tg-msg lw-tg-in">This chat now gets <strong>info</strong> events and above.<span class="lw-tg-time">edited 12:04</span></div></div></div><div class="lw-pane" data-lw-pane="ru"><span class="lw-pane-label">RU</span><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out"><span class="lw-tg-cmd">/alerts</span> level critical<span class="lw-tg-time">12:04</span></div><div class="lw-tg-msg lw-tg-in">Этот чат теперь получает только события <strong>critical</strong>. Нажмите <kbd class="lw-kbd">Ctrl+C</kbd>.<br>Тихие часы выключены.<span class="lw-tg-time">12:04</span></div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Уровень: warning</span><span class="lw-tg-key lw-tg-pressed">Уровень: info</span></div><div class="lw-tg-row"><span class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Открыть доску</span></div></div><div class="lw-tg-toast">Уровень: info.</div><div class="lw-tg-msg lw-tg-in">Этот чат теперь получает события <strong>info</strong> и выше.<span class="lw-tg-time">edited 12:04</span></div></div></div></figure>
 <div class="lw-tg-frame"><div class="lw-device-phone"><div class="lw-device-screen"><figure class="lw-tg"><div class="lw-tg-head"><div class="lw-tg-ava" aria-hidden="true">N</div><div><div class="lw-tg-name">Night shift</div><div class="lw-tg-sub">group with Status Bot</div></div></div><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out">Who is on call?</div><div class="lw-tg-msg lw-tg-in"><div class="lw-tg-from">Status Bot</div>Ana is on call until 08:00.</div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Page Ana</span></div></div></div></figure></div></div></div>
 <h2 id="4-devices" class="h2"><span class="eyebrow">4. </span>Devices</h2>
-<div class="dv-block" data-lw-group="locale"><div class="dv-head lw-head"><span class="dv-cap">The board at every width, with a <span class="lw-badge lw-badge-warn">beta</span> mark</span><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="en" aria-selected="true">EN</button><button type="button" class="lw-tab" role="tab" data-lw-tab="ru" aria-selected="false">RU</button></div></div><div class="lw-pane" data-lw-pane="en"><span class="lw-pane-label">EN</span><div class="dv-row"><figure class="dv-frame dv-frame-phone"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-fit" data-w="390" data-h="844" style="aspect-ratio:390/844"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="phone: assets/blocks/board.en.html" style="width:390px;height:844px"></iframe></div></div></div><figcaption>phone 390 x 844</figcaption></figure><figure class="dv-frame dv-frame-tablet"><div class="dv-shell dv-tablet"><div class="dv-screen"><div class="dv-viewport dv-fit" data-w="820" data-h="1180" style="aspect-ratio:820/1180"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="tablet: assets/blocks/board.en.html" style="width:820px;height:1180px"></iframe></div></div></div><figcaption>tablet 820 x 1180</figcaption></figure><figure class="dv-frame dv-frame-desktop"><div class="dv-browser"><div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">status.example.com/board</span></div><div class="dv-viewport dv-fit" data-w="1440" data-h="900" style="aspect-ratio:1440/900"><iframe src="../assets/blocks/board.en.html#probes" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="desktop: assets/blocks/board.en.html#probes" style="width:1440px;height:900px"></iframe></div></div><figcaption>desktop 1440 x 900</figcaption></figure><figure class="dv-frame dv-frame-miniapp"><div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-mini-head"><span class="dv-mini-x">Close</span><span class="dv-mini-t">Status Bot</span><span class="dv-mini-m"><i></i><i></i><i></i></span></div><div class="dv-viewport dv-fit" data-w="390" data-h="788" style="aspect-ratio:390/788"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="miniapp: assets/blocks/board.en.html" style="width:390px;height:788px"></iframe></div></div></div><figcaption>miniapp 390 x 788</figcaption></figure></div></div><div class="lw-pane" data-lw-pane="ru"><span class="lw-pane-label">RU</span><div class="dv-row"><figure class="dv-frame dv-frame-phone"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-fit" data-w="390" data-h="844" style="aspect-ratio:390/844"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="phone: assets/blocks/board.ru.html" style="width:390px;height:844px"></iframe></div></div></div><figcaption>phone 390 x 844</figcaption></figure><figure class="dv-frame dv-frame-tablet"><div class="dv-shell dv-tablet"><div class="dv-screen"><div class="dv-viewport dv-fit" data-w="820" data-h="1180" style="aspect-ratio:820/1180"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="tablet: assets/blocks/board.ru.html" style="width:820px;height:1180px"></iframe></div></div></div><figcaption>tablet 820 x 1180</figcaption></figure><figure class="dv-frame dv-frame-desktop"><div class="dv-browser"><div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">status.example.com/board</span></div><div class="dv-viewport dv-fit" data-w="1440" data-h="900" style="aspect-ratio:1440/900"><iframe src="../assets/blocks/board.ru.html#probes" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="desktop: assets/blocks/board.ru.html#probes" style="width:1440px;height:900px"></iframe></div></div><figcaption>desktop 1440 x 900</figcaption></figure><figure class="dv-frame dv-frame-miniapp"><div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-mini-head"><span class="dv-mini-x">Close</span><span class="dv-mini-t">Status Bot</span><span class="dv-mini-m"><i></i><i></i><i></i></span></div><div class="dv-viewport dv-fit" data-w="390" data-h="788" style="aspect-ratio:390/788"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="miniapp: assets/blocks/board.ru.html" style="width:390px;height:788px"></iframe></div></div></div><figcaption>miniapp 390 x 788</figcaption></figure></div></div></div>
-<div class="dv-block"><div class="dv-row"><figure class="dv-frame dv-frame-phone"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-media" style="aspect-ratio:390/844"><img src="../assets/blocks/screen.png" alt="phone: assets/blocks/screen.png" loading="lazy"></div></div></div><figcaption>phone 390 x 844</figcaption></figure></div></div>
+<div class="dv-block" data-lw-group="locale"><div class="dv-head lw-head"><span class="dv-cap">The board at every width, with a <span class="lw-badge lw-badge-warn">beta</span> mark</span><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="en" aria-selected="true">EN</button><button type="button" class="lw-tab" role="tab" data-lw-tab="ru" aria-selected="false">RU</button></div></div><div class="lw-pane" data-lw-pane="en"><span class="lw-pane-label">EN</span><div class="dv-row"><figure class="dv-frame dv-frame-phone" data-w="390" data-h="844"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-fit" data-w="390" data-h="844" style="aspect-ratio:390/844"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="phone: assets/blocks/board.en.html" style="width:390px;height:844px"></iframe></div></div></div><figcaption>phone 390 x 844</figcaption></figure><figure class="dv-frame dv-frame-tablet" data-w="820" data-h="1180"><div class="dv-shell dv-tablet"><div class="dv-screen"><div class="dv-viewport dv-fit" data-w="820" data-h="1180" style="aspect-ratio:820/1180"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="tablet: assets/blocks/board.en.html" style="width:820px;height:1180px"></iframe></div></div></div><figcaption>tablet 820 x 1180</figcaption></figure><figure class="dv-frame dv-frame-desktop" data-w="1440" data-h="900"><div class="dv-browser"><div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">status.example.com/board</span></div><div class="dv-viewport dv-fit" data-w="1440" data-h="900" style="aspect-ratio:1440/900"><iframe src="../assets/blocks/board.en.html#probes" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="desktop: assets/blocks/board.en.html#probes" style="width:1440px;height:900px"></iframe></div></div><figcaption>desktop 1440 x 900</figcaption></figure><figure class="dv-frame dv-frame-miniapp" data-w="390" data-h="788"><div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-mini-head"><span class="dv-mini-x">Close</span><span class="dv-mini-t">Status Bot</span><span class="dv-mini-m"><i></i><i></i><i></i></span></div><div class="dv-viewport dv-fit" data-w="390" data-h="788" style="aspect-ratio:390/788"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="miniapp: assets/blocks/board.en.html" style="width:390px;height:788px"></iframe></div></div></div><figcaption>miniapp 390 x 788</figcaption></figure></div></div><div class="lw-pane" data-lw-pane="ru"><span class="lw-pane-label">RU</span><div class="dv-row"><figure class="dv-frame dv-frame-phone" data-w="390" data-h="844"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-fit" data-w="390" data-h="844" style="aspect-ratio:390/844"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="phone: assets/blocks/board.ru.html" style="width:390px;height:844px"></iframe></div></div></div><figcaption>phone 390 x 844</figcaption></figure><figure class="dv-frame dv-frame-tablet" data-w="820" data-h="1180"><div class="dv-shell dv-tablet"><div class="dv-screen"><div class="dv-viewport dv-fit" data-w="820" data-h="1180" style="aspect-ratio:820/1180"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="tablet: assets/blocks/board.ru.html" style="width:820px;height:1180px"></iframe></div></div></div><figcaption>tablet 820 x 1180</figcaption></figure><figure class="dv-frame dv-frame-desktop" data-w="1440" data-h="900"><div class="dv-browser"><div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">status.example.com/board</span></div><div class="dv-viewport dv-fit" data-w="1440" data-h="900" style="aspect-ratio:1440/900"><iframe src="../assets/blocks/board.ru.html#probes" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="desktop: assets/blocks/board.ru.html#probes" style="width:1440px;height:900px"></iframe></div></div><figcaption>desktop 1440 x 900</figcaption></figure><figure class="dv-frame dv-frame-miniapp" data-w="390" data-h="788"><div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-mini-head"><span class="dv-mini-x">Close</span><span class="dv-mini-t">Status Bot</span><span class="dv-mini-m"><i></i><i></i><i></i></span></div><div class="dv-viewport dv-fit" data-w="390" data-h="788" style="aspect-ratio:390/788"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="miniapp: assets/blocks/board.ru.html" style="width:390px;height:788px"></iframe></div></div></div><figcaption>miniapp 390 x 788</figcaption></figure></div></div></div>
+<div class="dv-block"><div class="dv-row"><figure class="dv-frame dv-frame-phone" data-w="390" data-h="844"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-media" style="aspect-ratio:390/844"><img src="../assets/blocks/screen.png" alt="phone: assets/blocks/screen.png" loading="lazy"></div></div></div><figcaption>phone 390 x 844</figcaption></figure></div></div>
 <h2 id="5-inline-marks" class="h2"><span class="eyebrow">5. </span>Inline marks</h2>
 <p>Press <kbd class="lw-kbd">Ctrl+C</kbd> to copy. The parser is <span class="lw-badge lw-badge-info">new</span>, the chat is <span class="lw-badge lw-badge-ok">stable</span>, the frame is <span class="lw-badge lw-badge-warn">beta</span> and the old flag is <span class="lw-badge lw-badge-danger">gone</span>.</p>
 <p>A mark in a code span stays text: <code>:kbd[Esc]</code>.</p>
@@ -895,6 +896,69 @@ article > .dv-block{max-width:min(100%,58rem)}
     addEventListener('resize', all);
     all();
   }
+  zoom(fit);
+
+function zoom(fit){
+  // The page's gallery classes: a click fits the frame to the window, a second click shows the
+  // real viewport size. The copy in the gallery keeps the iframe without pointer input.
+  var frames = document.querySelectorAll('.dv-frame');
+  if (!frames.length) return;
+  var box = document.createElement('div');
+  box.className = 'gallery dv-zoom';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.innerHTML = '<div class="stage"></div><div class="bar"><span class="alt"></span></div>' +
+    '<button type="button" class="close" aria-label="Close">&#x2715;</button>';
+  document.body.appendChild(box);
+  var stage = box.querySelector('.stage'), alt = box.querySelector('.alt');
+  var from = null, copy = null;
+  function size(){
+    var w = +from.dataset.w, h = +from.dataset.h;
+    var shell = from.firstElementChild, view = shell.querySelector('.dv-viewport');
+    var ew = shell.offsetWidth - view.clientWidth, eh = shell.offsetHeight - view.offsetHeight;
+    var cs = getComputedStyle(stage);
+    var sw = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    var sh = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    var k = box.classList.contains('is-zoomed') ? 1 : Math.min(1, (sw - ew) / w, (sh - eh) / h);
+    copy.style.width = (ew + w * k) + 'px';
+    copy.style.maxWidth = 'none';
+    var v = copy.querySelector('.dv-fit');
+    if (v) fit(v);
+  }
+  function open(frame){
+    from = frame;
+    copy = frame.firstElementChild.cloneNode(true);
+    stage.replaceChildren(copy);
+    var cap = frame.querySelector('figcaption'), f = frame.querySelector('iframe, img, video');
+    alt.textContent = (cap ? cap.textContent : '') + (f ? '  ' + (f.title || f.alt || '') : '');
+    box.classList.remove('is-zoomed');
+    box.classList.add('is-open');
+    document.body.style.overflow = 'hidden';
+    size();
+  }
+  function close(){
+    box.classList.remove('is-open');
+    stage.replaceChildren();
+    document.body.style.overflow = '';
+  }
+  frames.forEach(function(frame){
+    frame.firstElementChild.addEventListener('click', function(e){
+      if (e.target.closest('video, img')) return;
+      open(frame);
+    });
+  });
+  stage.addEventListener('click', function(e){
+    if (e.target === stage) { close(); return; }
+    if (e.target.closest('video, img')) return;
+    box.classList.toggle('is-zoomed');
+    size();
+  });
+  box.querySelector('.close').addEventListener('click', close);
+  addEventListener('resize', function(){ if (box.classList.contains('is-open')) size(); });
+  addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && box.classList.contains('is-open')) close();
+  });
+}
 })();
 
 </script>

@@ -71,12 +71,13 @@ def test_the_example_renders_every_line_kind_in_each_locale() -> None:
     assert "<i-m>This chat now gets **critical** events only." in en
     assert '<span class="lw-tg-key">Level: warning</span>' in en
     assert 'class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Open' in en
-    assert '<div class="lw-tg-press"><span>Level: info</span></div>' in en
+    assert '<span class="lw-tg-key lw-tg-pressed">Level: info</span>' in en
+    assert "lw-tg-press\"" not in en
     assert '<div class="lw-tg-toast"><i-m>Level set to info.</i-m></div>' in en
     assert '<span class="lw-tg-time">edited 12:04</span>' in en
     assert "Тихие часы выключены." in ru
     assert '<span class="lw-tg-key">Уровень: warning</span>' in ru
-    assert '<div class="lw-tg-press"><span>Уровень: info</span></div>' in ru
+    assert '<span class="lw-tg-key lw-tg-pressed">Уровень: info</span>' in ru
     assert "<i-m>level critical</i-m>" in ru
     assert "Открыть доску" in ru
 
@@ -224,4 +225,6 @@ def test_a_press_finds_the_newest_keyboard_with_that_label() -> None:
             "> press: Go",
         ]
     )
-    assert '<div class="lw-tg-press"><span>Новый</span></div>' in panes(render(body))["ru"]
+    ru = panes(render(body))["ru"]
+    assert '<span class="lw-tg-key lw-tg-pressed">Новый</span>' in ru
+    assert '<span class="lw-tg-key">Старый</span>' in ru

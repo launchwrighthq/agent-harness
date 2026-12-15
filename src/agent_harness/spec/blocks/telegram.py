@@ -69,29 +69,31 @@ def _time(chat: Chat, edited: bool) -> str:
     return f'<span class="lw-tg-time">{esc(label)}</span>' if label else ""
 
 
+def _pressed(chat: Chat) -> set[tuple[int, int]]:
+    """The buttons that a press line names, by row identity and column."""
+    return {(id(e.pressed[0]), e.pressed[1]) for e in chat.entries if e.pressed is not None}
+
+
 def _keys(chat: Chat, rows: list[KeyRow], code: str) -> str:
     if not rows:
         return ""
+    pressed = _pressed(chat)
     out = []
     for row in rows:
         spans = []
-        for button in _value(row.values, code, chat.default):
-            if button.url is None:
-                spans.append(f'<span class="lw-tg-key">{esc(button.label)}</span>')
-            else:
-                spans.append(
-                    f'<span class="lw-tg-key lw-tg-url" title="{esc(button.url, True)}">'
-                    f"{esc(button.label)}</span>"
-                )
+        for col, button in enumerate(_value(row.values, code, chat.default)):
+            kind = "lw-tg-key" if button.url is None else "lw-tg-key lw-tg-url"
+            attrs = "" if button.url is None else f' title="{esc(button.url, True)}"'
+            if (id(row), col) in pressed:
+                kind += " lw-tg-pressed"
+            spans.append(f'<span class="{kind}"{attrs}>{esc(button.label)}</span>')
         out.append(f'<div class="lw-tg-row">{"".join(spans)}</div>')
     return f'<div class="lw-tg-keys">{"".join(out)}</div>'
 
 
 def _entry(chat: Chat, entry: Entry, code: str, inline: Inline) -> str:
     if entry.pressed is not None:
-        row, col = entry.pressed
-        label = _value(row.values, code, chat.default)[col].label
-        return f'<div class="lw-tg-press"><span>{esc(label)}</span></div>'
+        return ""
     text = _text(chat, entry, code, inline)
     if entry.kind == "notice":
         return f'<div class="lw-tg-toast">{text}</div>'
@@ -129,12 +131,14 @@ def render(block: Block) -> str:
 
 _DARK = (
     "--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;"
-    "--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-toast:rgba(0,0,0,.82)"
+    "--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-key-on:rgba(255,255,255,.3);"
+    "--tg-toast:rgba(0,0,0,.82)"
 )
 
 CSS = (
     ":root{--tg-wall:#cdddea;--tg-in:#ffffff;--tg-out:#e1fec6;--tg-ink:#0f0f0f;--tg-sub:#8a9299;"
-    "--tg-link:#3390ec;--tg-key:rgba(28,48,66,.36);--tg-toast:rgba(0,0,0,.72)}\n"
+    "--tg-link:#3390ec;--tg-key:rgba(28,48,66,.36);--tg-key-on:rgba(28,48,66,.62);"
+    "--tg-toast:rgba(0,0,0,.72)}\n"
     f'@media (prefers-color-scheme:dark){{:root:not([data-theme="light"]){{{_DARK}}}}}\n'
     f':root[data-theme="dark"]{{{_DARK}}}\n'
     + """
@@ -165,10 +169,7 @@ CSS = (
   font-weight:500;line-height:1.3;padding:.45rem .3rem;border-radius:8px;cursor:default;
   overflow-wrap:anywhere}
 .lw-tg-url::after{content:" \\2197";font-size:.75em}
-.lw-tg-press{align-self:center}
-.lw-tg-press span{display:inline-block;background:var(--tg-key);color:#fff;font-size:.75rem;
-  line-height:1.4;padding:.1rem .6rem;border-radius:10px}
-.lw-tg-press span::before{content:"\\25B8\\00a0"}
+.lw-tg-pressed{background:var(--tg-key-on);box-shadow:inset 0 0 0 2px rgba(255,255,255,.7)}
 .lw-tg-toast{align-self:center;max-width:82%;background:var(--tg-toast);color:#fff;
   font-size:.84rem;line-height:1.4;text-align:center;padding:.5rem .9rem;border-radius:10px;
   box-shadow:0 4px 12px rgba(0,0,0,.2)}

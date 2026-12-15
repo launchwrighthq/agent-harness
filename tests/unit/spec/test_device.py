@@ -107,10 +107,12 @@ def test_the_miniapp_header_names_bot_without_a_bot_line() -> None:
 
 
 def test_the_miniapp_header_follows_the_page_theme() -> None:
-    assert '@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .dv-block{' in (
-        device.CSS
+    dark = (
+        '@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) '
+        ":is(.dv-block,.dv-zoom){"
     )
-    assert ':root[data-theme="dark"] .dv-block{--dv-head-bg:#182533' in device.CSS
+    assert dark in device.CSS
+    assert ':root[data-theme="dark"] :is(.dv-block,.dv-zoom){--dv-head-bg:#182533' in device.CSS
     assert "background:var(--dv-head-bg)" in device.CSS
 
 
@@ -288,3 +290,9 @@ def test_the_module_offers_the_block_kind_only() -> None:
     assert device.BLOCKS["device"] is device.render
     assert not device.INLINES
     assert not device.LEXERS
+
+
+def test_each_frame_names_its_viewport_size_for_the_zoom() -> None:
+    html = render("desktop: assets/a.html\nminiapp: assets/b.html")
+    assert '<figure class="dv-frame dv-frame-desktop" data-w="1440" data-h="900">' in html
+    assert '<figure class="dv-frame dv-frame-miniapp" data-w="390" data-h="788">' in html
