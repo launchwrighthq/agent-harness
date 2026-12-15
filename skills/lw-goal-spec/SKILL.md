@@ -72,7 +72,9 @@ prints `audit: carried from <read> to <head>, <n> commits, no row touched`, or t
 
 The waiting set of a verdict is its open IDs, its blocked IDs, the touched rows, the open rows above
 the goal level and the open Codex findings. Progress is a waiting set that is a strict subset of the smallest set
-seen. Commits of other sessions and a moved base branch are no progress. A verdict that names
+seen. A `rows-touched` set that is no subset of that set becomes the smallest set, with no refill,
+so a partial pass that closes some touched rows is progress. Commits of other sessions and a moved
+base branch are no progress. A verdict that names
 the next step and no rows (`stale-audit`, `review-owed`, `review-unverified`, `push-owed`) is never
 progress and spends a budget of its own.
 

@@ -421,8 +421,21 @@ def test_update_refuses_an_id_that_is_no_requirement_row(root: Path, projects: P
     done = record(root, projects, "--update", "R9", "--read", "trunk", given=given)
 
     assert done.returncode == 2
-    assert done.stderr == "ah spec audit: --update names no requirement row of the spec: R9\n"
+    assert done.stderr == "ah spec audit: --update names no row of the spec or its audit: R9\n"
     assert saved(root) == old
+
+
+def test_update_replaces_an_amendment_row_that_only_the_saved_audit_holds(
+    root: Path, projects: Path
+) -> None:
+    head = git(root, "rev-parse", "trunk")
+    old = write_saved(root, head, make_row("R1", paths=["a.py"], read=head), make_row("A1"))
+    given = [make_row("A1", paths=["a.py:1"])]
+
+    done = record(root, projects, "--update", "A1", "--read", head, given=given)
+
+    assert done.returncode == 0, done.stderr
+    assert (saved(root) or {})["rows"] == [old["rows"][0], {**given[0], "read": head}]
 
 
 def test_update_still_needs_a_row_for_each_done_means_id(root: Path, projects: Path) -> None:
@@ -513,11 +526,45 @@ def test_digests_only_the_named_rows_under_the_base_line(root: Path) -> None:
     ]
 
 
+def test_digests_an_amendment_row_of_the_saved_audit_with_its_requirement(root: Path) -> None:
+    head = git(root, "rev-parse", "trunk")
+    amendment = {**make_row("A1", paths=["a.py"], read=head), "requirement": "Log the retry"}
+    write_saved(root, head, make_row("R1", paths=["a.py"], read=head), amendment)
+
+    done = digest(root, SPEC, "--rows", "A1,R1")
+
+    assert done.returncode == 0, done.stderr
+    assert [line for line in done.stdout.splitlines() if line.startswith("| ")][1:] == [
+        "| R1 | One | Look | built |",
+        "| A1 | Log the retry | a row of the saved audit |  |",
+    ]
+
+
+def test_digest_names_under_each_row_the_lines_a_move_changed(root: Path) -> None:
+    (root / "b.py").write_text("two = 2\n", encoding="utf-8")
+    git(root, "add", "b.py")
+    git(root, "commit", "--quiet", "-m", "b")
+    read = git(root, "rev-parse", "trunk")
+    rows = (
+        make_row("R1", paths=["a.py:1"], read=read),
+        make_row("A1", paths=["b.py:1"], read=read),
+    )
+    write_saved(root, read, *rows)
+    land(root, "a.py", "one = 2\n")
+
+    done = digest(root, SPEC, "--rows", "R1,A1")
+
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    start = lines.index("What a base move changed since the saved audit read each row:")
+    assert lines[start + 1 : start + 3] == ["- R1: a.py line 1 changed", "- A1: nothing"]
+
+
 def test_refuses_to_digest_a_row_id_that_no_spec_holds(root: Path) -> None:
     done = digest(root, SPEC, "--rows", "R1,R9")
 
     assert done.returncode == 1
-    assert done.stderr == "ah spec audit: --rows names no requirement row: R9\n"
+    assert done.stderr == "ah spec audit: --rows names no row of the spec or its saved audit: R9\n"
 
 
 def table(root: Path) -> list[str]:
@@ -574,6 +621,29 @@ def test_table_shows_a_row_whose_cited_lines_a_move_changed_as_touched(root: Pat
         "| R2 | R2 | done | a.py |",
     ]
     assert lines[-1] == "Status line: in-progress - open: R1"
+
+
+def test_table_reads_a_move_of_a_file_that_is_no_utf_8(root: Path) -> None:
+    (root / "data.csv").write_bytes(b"caf\xe9\nthe\n")
+    git(root, "add", "data.csv")
+    git(root, "commit", "--quiet", "-m", "latin-1 data")
+    read = git(root, "rev-parse", "trunk")
+    write_saved(
+        root,
+        read,
+        make_row("R1", paths=["data.csv:1"], read=read),
+        make_row("R2", paths=["a.py:1"], read=read),
+    )
+    (root / "data.csv").write_bytes(b"caf\xe9 au lait\nthe\n")
+    git(root, "commit", "--quiet", "-am", "a peer changes data.csv")
+
+    lines = table(root)
+
+    assert lines[2].endswith(". trunk moved since and touched R1: re-audit --rows R1.")
+    assert [line for line in lines if line.startswith("| R")] == [
+        f"| R1 | R1 | touched | data.csv line 1 changed. Read at {read[:9]}: a.py |",
+        "| R2 | R2 | done | a.py |",
+    ]
 
 
 def test_table_asks_for_a_full_audit_when_the_move_changes_the_spec(root: Path) -> None:

@@ -429,6 +429,8 @@ class SpecDigest:
     first_named: str | None = None
     amendments: list[dict[str, Any]] | None = None
     branches: list[dict[str, Any]] = field(default_factory=list)
+    # Under `--rows`: per named row, what a base move changed of it since the saved audit read it.
+    touched: dict[str, list[str]] | None = None
 
 
 def open_specs() -> list[Path]:
@@ -525,8 +527,9 @@ def build_digest(args: argparse.Namespace) -> dict[str, Any]:
     digests: list[SpecDigest] = []
     for spec in chosen:
         source, rows = requirement_rows(spec)
+        touched = None
         if wanted is not None:
-            rows = [row for row in rows if row["id"] in wanted]
+            rows, touched = named_rows(spec, rows, wanted)
         entry = SpecDigest(
             path=str(spec),
             spec=relative_spec(spec),
@@ -536,6 +539,7 @@ def build_digest(args: argparse.Namespace) -> dict[str, Any]:
             source=source,
             rows=rows,
             branches=related_branches(spec, branches, by_commit.get(spec.stem, set()), args.base),
+            touched=touched,
         )
         if session:
             first = first_named(spec, mentions, records)
@@ -555,7 +559,8 @@ def build_digest(args: argparse.Namespace) -> dict[str, Any]:
         found = {row["id"] for entry in digests for row in entry.rows}
         if unknown := [rid for rid in wanted if rid not in found]:
             print(
-                f"ah spec audit: --rows names no requirement row: {', '.join(unknown)}",
+                f"ah spec audit: --rows names no row of the spec or its saved audit: "
+                f"{', '.join(unknown)}",
                 file=sys.stderr,
             )
             raise SystemExit(1)
@@ -565,6 +570,36 @@ def build_digest(args: argparse.Namespace) -> dict[str, Any]:
         "session": session,
         "specs": [asdict(entry) for entry in digests],
         "named_but_missing": missing,
+    }
+
+
+def named_rows(
+    spec: Path, rows: list[dict[str, str]], wanted: list[str]
+) -> tuple[list[dict[str, str]], dict[str, list[str]]]:
+    """The rows of `wanted` for a partial pass, and what a base move changed of each since the
+    saved audit read it. A row that only the saved audit holds, such as an amendment, takes its
+    requirement from that audit."""
+    saved = store.load_audit(spec.stem)
+    kept = {str(row.get("id", "")).strip(): row for row in (saved or {}).get("rows", [])}
+    known = {row["id"] for row in rows}
+    picked = [row for row in rows if row["id"] in wanted]
+    picked += [
+        {
+            "id": rid,
+            "requirement": str(kept[rid].get("requirement", "")),
+            "how": "a row of the saved audit",
+            "level": "",
+        }
+        for rid in wanted
+        if rid not in known and rid in kept
+    ]
+    if saved is None:
+        return picked, {row["id"]: ["no saved audit"] for row in picked}
+    note, touched = carry_note(saved)
+    whole = [note.strip()] if note and not touched else []
+    return picked, {
+        row["id"]: list(touched[row["id"]].reasons) if row["id"] in touched else whole
+        for row in picked
     }
 
 
@@ -593,6 +628,12 @@ def render_digest(digest: dict[str, Any]) -> str:
                 for r in entry["rows"]
             ),
         ]
+        if entry["touched"] is not None:
+            lines += ["", "What a base move changed since the saved audit read each row:"]
+            lines += [
+                f"- {rid}: {'; '.join(why) if why else 'nothing'}"
+                for rid, why in entry["touched"].items()
+            ]
         if entry["amendments"] is not None:
             lines.append("")
             if entry["first_named"] is None:
@@ -811,16 +852,18 @@ def check_paths(rows: list[dict[str, Any]], read: str) -> None:
 def merged_rows(
     spec: Path, saved: dict[str, Any], given: list[dict[str, Any]], ids: list[str]
 ) -> list[dict[str, Any]]:
-    """The saved rows with the rows of `ids` replaced by `given`.
+    """The saved rows with the rows of `ids` replaced by `given`. An ID may name a requirement row
+    of the spec or a row that only the saved audit holds, such as an amendment.
 
     A kept row keeps its own `read` commit. A row saved before rows had one gets the head of
     the saved audit, which is the commit it was read at.
     """
     store.normalise_rows(given)
     known = {row["id"] for row in requirement_rows(spec)[1]}
+    known |= {str(row.get("id", "")).strip() for row in saved.get("rows", [])}
     given_ids = [str(row.get("id", "")).strip() for row in given]
     for problem, bad in (
-        ("--update names no requirement row of the spec", [i for i in ids if i not in known]),
+        ("--update names no row of the spec or its audit", [i for i in ids if i not in known]),
         ("--update names rows that the rows file lacks", [i for i in ids if i not in given_ids]),
         ("the rows file holds rows that --update does not name", set(given_ids) - set(ids)),
     ):
@@ -935,9 +978,10 @@ def carry_note(audit: dict[str, Any]) -> tuple[str, dict[str, carry.TouchedRow]]
     base = store.base_of(audit)
     read = store.head_of(audit)
     head = store.branch_commit(base)
-    carried = carry.check(audit, head, lambda args: store.git(args, None), carry.max_commits)
+    carried = carry.check(audit, head, carry.runner(None), carry.max_commits)
     if carried.stale == "base":
-        return f" {base} has moved since: re-audit.", {}
+        why = f" ({carried.reason})" if carried.reason else ""
+        return f" {base} has moved since{why}: re-audit.", {}
     if carried.stale == "spec":
         return f" {base} changed the spec since: re-audit.", {}
     if store.spec_moved(audit):

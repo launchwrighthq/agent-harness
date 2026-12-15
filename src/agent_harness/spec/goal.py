@@ -268,7 +268,7 @@ def _judge(
         )
         return Verdict("open", rows.open_ids, rows.blocked, rows.notes, reason)
     if stale and not rows.blocked:
-        return _stale_verdict(goal, found, head, stale, moved)
+        return _stale_verdict(goal, found, head, stale, moved, carries)
     if touched and not rows.blocked:
         return _touched_verdict(goal, touched)
     waits = stale or touched
@@ -308,6 +308,7 @@ def _stale_verdict(
     head: str | None,
     stale: dict[str, str],
     moved: frozenset[str],
+    carries: dict[str, carry.Carry],
 ) -> Verdict:
     """No row waits, so only a fresh audit can show that the goal is finished."""
     base = store.base_of(goal)
@@ -319,12 +320,17 @@ def _stale_verdict(
             if why == "base"
             else "and the spec has a newer commit in its own repository"
         )
+        + _reason_of(carries.get(stem))
         for stem, why in stale.items()
     }
     spec = moved & set(stale) or "spec" in stale.values()
     what = f"{base} or a spec" if spec else base
     reason = f"{what} moved since the audit. Run /lw-spec-audit {' '.join(stale)} again."
     return Verdict("stale-audit", {}, {}, notes, reason)
+
+
+def _reason_of(carried: carry.Carry | None) -> str:
+    return f" ({carried.reason})" if carried is not None and carried.reason else ""
 
 
 def _touched_verdict(goal: dict[str, Any], touched: dict[str, carry.Carry]) -> Verdict:
@@ -475,6 +481,9 @@ def _note_progress(goal: dict[str, Any], verdict: Verdict, now: datetime) -> boo
         goal["best"] = waiting
         return False
     if not _is_progress(list(best), waiting):
+        # Touched rows are new waiting items: their set is the baseline that a partial pass shrinks.
+        if verdict.kind == "rows-touched" and not set(waiting) <= set(best):
+            goal["best"] = waiting
         return False
     _refill(goal, waiting, now)
     return True
@@ -675,9 +684,7 @@ def carries_of(
     """The carry check of each saved audit to `head`, apart from the stems in `skip`. The cap is
     read only when a row was read at another commit."""
 
-    def run(args: list[str]) -> str | None:
-        return store.git(args, cwd)
-
+    run = carry.runner(cwd)
     return {
         stem: carry.check(saved, head, run, lambda: carry.max_commits(cwd))
         for stem, saved in audits.items()

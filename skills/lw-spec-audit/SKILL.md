@@ -118,7 +118,9 @@ a file that some `done` rows cite. Audit only those rows:
 ah spec audit digest <spec> --rows R3,R7
 ```
 
-Give the reviewer the same prompt with `Rows: R3,R7` and that digest. Rule 10 applies: the
+Under its table, the digest names the lines and files that a move changed of each row. An ID may
+name an amendment row that only the saved audit holds, such as `A1`. Give the reviewer the same
+prompt with `Rows: R3,R7` and that digest. Rule 10 applies: the
 reviewer checks the change and its direct regressions, with no new broad hunt. The reviewer
 records with `--update R3,R7`. A row that the pass reopens gives the ordinary `open` verdict.
 
@@ -148,6 +150,7 @@ When the base branch moved after the audit, the table runs the carry check of th
 | A cited line or file changed | "<base> moved since and touched R3: re-audit --rows R3." | The state `touched`, with the changed lines and the old evidence. |
 | The spec file changed on the base branch | "<base> changed the spec since: re-audit." | As saved. |
 | More than `specs.carryMaxCommits` commits, or an unknown read commit | "<base> has moved since: re-audit." | As saved. |
+| An error in the carry check, such as git output that does not parse | "<base> has moved since (the carry check failed: <error>): re-audit." | As saved. |
 
 A spec can sit in a nested git repository, such as `private/specs`. Then `record` also saves the
 commit of that repository. A newer commit of the spec in that repository makes the audit stale, and

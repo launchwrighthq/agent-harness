@@ -3,12 +3,13 @@
 A `done` row is touched when the diff from its read commit to the base head changes a cited line
 range, changes a file cited whole, or deletes or renames a cited file. A row that cites no file is
 touched by every move. The whole audit is stale when a read commit is unknown, when a move is
-longer than the cap, or when the move changes the spec file.
+longer than the cap, when the move changes the spec file, or when git or its output fails.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,21 +24,23 @@ Span = tuple[int, int]
 Git = Callable[[list[str]], str | None]
 
 # A file with spaces keeps its name, and explicit prefixes override `diff.noprefix` of the user.
-DIFF = [
+NAMES = ["-c", "core.quotePath=false", "diff", "--raw", "-M", "--no-ext-diff"]
+# The hunks of the cited files only: a move of 2000 commits gives a patch of many megabytes.
+PATCH = [
     "-c",
     "core.quotePath=false",
+    "--literal-pathspecs",
     "diff",
-    "--raw",
     "--patch",
     "--unified=0",
     "--inter-hunk-context=0",
-    "-M",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ]
+GIT_SECONDS = 20
 RAW = re.compile(
     r"^:\d+ \d+ [0-9a-f]+ [0-9a-f]+ (?P<status>[A-Z])\d*\t(?P<old>[^\t]+)(?:\t[^\t]+)?$"
 )
@@ -72,10 +75,13 @@ class Carry:
     stale: str | None = None
     counts: dict[str, int] = field(default_factory=dict)
     rows: tuple[TouchedRow, ...] = ()
+    # Why the check gave up, when git or its output failed.
+    reason: str | None = None
 
 
 def parse_diff(text: str) -> dict[str, Change]:
-    """The changes of `git diff --raw --patch --unified=0 -M`, keyed by the path at the old side."""
+    """The changes of a `git diff --raw -M` list, then a `--patch --unified=0` of some of its
+    files, keyed by the path at the old side."""
     kinds: dict[str, str] = {}
     spans: dict[str, list[Span]] = {}
     patch = header = False
@@ -177,30 +183,82 @@ def max_commits(cwd: Path | None = None) -> int:
     return cap
 
 
+def runner(cwd: Path | None) -> Git:
+    """Git in `cwd`, its output decoded with surrogate escapes, so that a file that is no UTF-8
+    cannot stop the check. None on a failure."""
+
+    def run(args: list[str]) -> str | None:
+        try:
+            done = subprocess.run(
+                ["git", *args], cwd=cwd, capture_output=True, check=False, timeout=GIT_SECONDS
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if done.returncode != 0:
+            return None
+        return done.stdout.decode("utf-8", errors="surrogateescape").strip()
+
+    return run
+
+
+def _ranged_paths(rows: list[dict[str, Any]]) -> set[str]:
+    """The paths that the rows cite with a line range. A row whose paths do not parse is
+    touched by its error, so it needs no hunk."""
+    out: set[str] = set()
+    for row in rows:
+        try:
+            cited = footprint.of_row(row)
+        except ValueError:
+            continue
+        out |= {c.path for c in cited if c.lines is not None}
+    return out
+
+
 def check(audit: dict[str, Any], head: str | None, git: Git, cap: Callable[[], int]) -> Carry:
     """The carry of one audit to `head`. `git` runs git in the base repository and gives its
-    output, or None on a failure. It runs only for a read commit other than `head`."""
+    output, or None on a failure. It runs only for a read commit other than `head`. An error of
+    git or of its output makes the whole audit stale, with the error as the reason."""
+    try:
+        return _check(audit, head, git, cap)
+    except (OSError, UnicodeError, ValueError, LookupError) as error:
+        return Carry(stale="base", reason=f"the carry check failed: {error}")
+
+
+def _check(audit: dict[str, Any], head: str | None, git: Git, cap: Callable[[], int]) -> Carry:
     if head is None:
         return Carry(stale="base")
-    reads = {read_of(row, audit) for row in audit.get("rows", []) if row.get("state") == WATCHED}
-    reads.discard(head)
-    if not reads:
+    by_read: dict[str | None, list[dict[str, Any]]] = {}
+    for row in audit.get("rows", []):
+        if row.get("state") == WATCHED:
+            by_read.setdefault(read_of(row, audit), []).append(row)
+    by_read.pop(head, None)
+    if not by_read:
         return Carry()
+    if None in by_read:
+        return Carry(stale="base")
     limit = cap()
     counts: dict[str, int] = {}
-    changes: dict[str, dict[str, Change]] = {}
-    for read in sorted(reads, key=str):
-        counted = git(["rev-list", "--count", f"{read}..{head}"]) if read else None
+    listed: dict[str, str] = {}
+    for read in sorted(str(read) for read in by_read):
+        counted = git(["rev-list", "--count", f"{read}..{head}"])
         if counted is None or not counted.isdigit() or int(counted) > limit:
             return Carry(stale="base")
-        diff = git([*DIFF, str(read), head])
-        if diff is None:
+        names = git([*NAMES, read, head])
+        if names is None:
             return Carry(stale="base")
-        counts[str(read)] = int(counted)
-        changes[str(read)] = parse_diff(diff)
+        counts[read], listed[read] = int(counted), names
     spec = None if audit.get("spec_repo") else audit.get("spec")
-    if spec and any(spec in found for found in changes.values()):
+    if spec and any(spec in parse_diff(names) for names in listed.values()):
         return Carry(stale="spec", counts=counts)
+    changes: dict[str, dict[str, Change]] = {}
+    for read, names in listed.items():
+        kinds = parse_diff(names)
+        ranged = _ranged_paths(by_read[read])
+        wanted = sorted(p for p in ranged if p in kinds and kinds[p].kind == "changed")
+        patch = git([*PATCH, read, head, "--", *wanted]) if wanted else ""
+        if patch is None:
+            return Carry(stale="base")
+        changes[read] = parse_diff(f"{names}\n{patch}")
     return Carry(counts=counts, rows=touched_rows(audit, head, changes))
 
 

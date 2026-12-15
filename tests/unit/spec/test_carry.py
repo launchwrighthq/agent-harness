@@ -53,7 +53,8 @@ CHANGES = parse_diff(DIFF)
 
 
 class FakeGit:
-    """Answers `rev-list --count <read>..<head>` from `counts` and a diff from `diffs`, by read."""
+    """Answers `rev-list --count <read>..<head>` from `counts`, and by read the `--raw` list and
+    the patch of a diff from `diffs`, which holds the list, an empty line, then the patch."""
 
     def __init__(self, counts: dict[str, str], diffs: dict[str, str]) -> None:
         self.counts = counts
@@ -64,10 +65,18 @@ class FakeGit:
         self.calls.append(args)
         if args[0] == "rev-list":
             return self.counts.get(args[2].split("..")[0])
-        return self.diffs.get(args[-2])
+        diff = self.diffs.get(args[args.index(HEAD) - 1])
+        if diff is None:
+            return None
+        listed, _, patch = diff.partition("\n\n")
+        return listed if "--raw" in args else patch
 
-    def diffs_run(self) -> int:
-        return sum(1 for args in self.calls if "diff" in args)
+    def lists_run(self) -> int:
+        return sum(1 for args in self.calls if "--raw" in args)
+
+    def pathspecs(self) -> list[list[str]]:
+        """The paths of each patch run, after its `--`."""
+        return [args[args.index("--") + 1 :] for args in self.calls if "--patch" in args]
 
 
 def cap() -> int:
@@ -164,11 +173,53 @@ def test_runs_one_diff_per_distinct_read_commit() -> None:
 
     carried = check(audit(*rows), HEAD, git, cap)
 
-    assert git.diffs_run() == 2
+    assert git.lists_run() == 2
+    assert git.pathspecs() == [[MANIFEST]]
     assert carried.counts == {READ: 2, OLDER: 5}
     assert carried.rows == (
         TouchedRow("R1", "req R1", READ, (f"{MANIFEST} line 3 changed",), (MANIFEST,)),
         TouchedRow("R2", "req R2", READ, ("docs/gone.md deleted",), ("docs/gone.md",)),
+    )
+
+
+def test_asks_the_patch_only_for_the_changed_files_that_a_row_cites_with_lines() -> None:
+    rows = [
+        done("R1", f"{MANIFEST}:40", "docs/other.md:1"),
+        done("R2", "docs/gone.md:1", "assets/logo.png"),
+        done("R3", f"{MANIFEST}:2-5"),
+    ]
+    git = FakeGit({READ: "2"}, {READ: DIFF})
+
+    carried = check(audit(*rows, spec="docs/specs/a.md"), HEAD, git, cap)
+
+    assert git.pathspecs() == [[MANIFEST]]
+    assert [(row.id, row.reasons) for row in carried.rows] == [
+        ("R2", ("docs/gone.md deleted", "assets/logo.png changed")),
+        ("R3", (f"{MANIFEST} line 3 changed",)),
+    ]
+
+
+def test_runs_no_patch_when_no_changed_file_is_cited_with_lines() -> None:
+    git = FakeGit({READ: "2"}, {READ: DIFF})
+
+    carried = check(audit(done("R1", MANIFEST, "docs/other.md:1")), HEAD, git, cap)
+
+    assert git.pathspecs() == []
+    assert [row.reasons for row in carried.rows] == [(f"{MANIFEST} changed",)]
+
+
+def test_makes_the_whole_audit_stale_with_the_error_when_git_output_fails() -> None:
+    def broken(args: list[str]) -> str | None:
+        if args[0] == "rev-list":
+            return "1"
+        raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte")
+
+    carried = check(audit(done("R1", MANIFEST)), HEAD, broken, cap)
+
+    assert carried == Carry(
+        stale="base",
+        reason="the carry check failed: 'utf-8' codec can't decode byte 0xe9 in position 0: "
+        "invalid continuation byte",
     )
 
 

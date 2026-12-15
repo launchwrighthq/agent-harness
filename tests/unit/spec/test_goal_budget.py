@@ -107,6 +107,21 @@ def test_a_partial_pass_that_closes_a_touched_row_refills_the_budget() -> None:
     assert list(goal["spent"].values()) == [1]
 
 
+def test_touched_rows_beside_an_old_open_set_become_the_baseline_that_a_pass_shrinks() -> None:
+    goal = make_goal()
+    decide(goal, open_rows("R1"), worked, NOW)
+    later = NOW + timedelta(minutes=30)
+
+    first, _ = decide(goal, touched_rows("R3", "R7"), worked, NOW + timedelta(minutes=5))
+    best, clock = list(goal["best"]), goal["progress_at"]
+    second, _ = decide(goal, touched_rows("R7"), worked, later)
+
+    assert (first, best, clock) == (2, ["a:R3", "a:R7"], STARTED.isoformat(timespec="seconds"))
+    assert second == 2
+    assert goal["best"] == ["a:R7"]
+    assert goal["progress_at"] == later.isoformat(timespec="seconds")
+
+
 def test_the_first_audit_after_a_missing_one_is_progress() -> None:
     goal = make_goal()
     no_audit = Verdict("no-audit", {}, {}, {"a": "no audit"}, "Run the audit.")
