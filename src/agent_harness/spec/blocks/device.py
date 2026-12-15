@@ -121,7 +121,7 @@ def _viewport(draw: _Draw, shot: Shot, path: str, code: str | None) -> str:
         return (
             f'<div class="dv-viewport dv-fit" data-w="{frame.width}" data-h="{frame.height}" '
             f'style="{ratio}"><iframe src="{esc(assets.prefix + path, True)}" '
-            f'sandbox="allow-scripts" loading="lazy" tabindex="-1" title="{title}" '
+            f'sandbox="allow-scripts" loading="lazy" tabindex="-1" scrolling="no" title="{title}" '
             f'style="{size}"></iframe></div>'
         )
     own = assets.source(file) if assets.source is not None and kind == "image" else None

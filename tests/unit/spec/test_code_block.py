@@ -105,6 +105,18 @@ def test_a_group_is_one_code_element_with_tabs_and_a_pane_per_block() -> None:
     assert code_texts(page) == ["const a = 1", "a = 1"]
 
 
+def test_a_group_shows_the_title_of_a_tab_above_its_code() -> None:
+    blocks = [
+        block("const a = 1", 'ts [TypeScript] title="src/a.mts"'),
+        block("a = 1", "python [Python]"),
+    ]
+    page = code.render_group(blocks, [code.LEXERS["ts"], code.LEXERS["python"]])
+
+    assert '<div class="code-title">src/a.mts</div><pre><code class="language-ts">' in page
+    assert page.count('class="code-title"') == 1
+    assert code_texts(page) == ["const a = 1", "a = 1"]
+
+
 def test_a_group_pane_with_no_lexer_renders_plain() -> None:
     blocks = [block("a", "ts [A]"), block("<b>", "caddyfile [B]")]
     page = code.render_group(blocks, [code.LEXERS["ts"], None])

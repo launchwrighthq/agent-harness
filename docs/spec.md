@@ -259,7 +259,7 @@ The info string of a fence has up to three parts:
 |---|---|---|
 | Word | The first word, such as `ts`, `console` or `telegram` | A block kind or a code language, read in lower case. |
 | Label | `[TypeScript]` | The tab label of a code group. |
-| Title | `title="modules/queue/ts/src/index.mts"` | The text of the header row, in place of the word. |
+| Title | `title="modules/queue/ts/src/index.mts"` | The text of the header row, in place of the word. In a code group, the title of a tab shows above its code, and the tab row holds only the labels. |
 
 An empty info string is `text`. The header row shows the title, else the label, else the word.
 Any other part on a code block, a second label or title included, prints a warning, stays in the
@@ -419,10 +419,11 @@ caption: The board at phone width, inside Telegram, and at desktop width
 - A missing file follows `specs.missingAssets` and `--strict`, as an image does. The frame then
   shows the `image missing:` box.
 - An `.html` asset shows in an `iframe` with `sandbox="allow-scripts"`, `loading="lazy"`,
-  `tabindex="-1"` and no pointer input, at the viewport size of the frame. The sandbox has no
-  `allow-same-origin`, so the layout cannot read the page or its storage. The page script scales
-  the `iframe` to the frame width. With no JavaScript the `iframe` keeps its real width inside a
-  scroll box.
+  `tabindex="-1"`, `scrolling="no"` and no pointer input, at the viewport size of the frame. The
+  frame shows the top of the layout, or the anchor of a `#fragment`, with no scroll bar. The
+  sandbox has no `allow-same-origin`, so the layout cannot read the page or its storage. The page
+  script scales the `iframe` to the frame width. With no JavaScript the `iframe` keeps its real
+  width inside a scroll box.
 - A `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` or `.svg` asset fills the frame width. A board that
   links pictures takes the same `data:` path as an image.
 - An `.mp4` or `.webm` asset shows as a video with controls.

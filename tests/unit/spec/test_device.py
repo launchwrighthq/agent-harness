@@ -56,6 +56,7 @@ def test_an_html_asset_shows_in_a_sandboxed_iframe_at_the_phone_viewport() -> No
     [frame] = iframes(html)
     assert 'src="../../assets/a/board.html"' in frame
     assert 'sandbox="allow-scripts"' in frame
+    assert 'scrolling="no"' in frame
     assert 'loading="lazy"' in frame
     assert 'tabindex="-1"' in frame
     assert 'title="phone: assets/a/board.html"' in frame

@@ -92,11 +92,18 @@ def render_code(block: Block, lexer: Lexer | None) -> str:
     )
 
 
+def _pane_title(block: Block) -> str:
+    """The title of one tab of a group, above its code: the tab row holds only the labels."""
+    if block.info.title is None:
+        return ""
+    return f'<div class="code-title">{esc(block.info.title)}</div>'
+
+
 def render_group(blocks: Sequence[Block], lexers: Sequence[Lexer | None]) -> str:
     """Two or more label blocks as one block with a tab per label. `data-blocks` counts them."""
     labels = [block.info.label or block.info.word for block in blocks]
     panes = "".join(
-        tabs.pane(label, _pre(block, lexer))
+        tabs.pane(label, _pane_title(block) + _pre(block, lexer))
         for label, block, lexer in zip(labels, blocks, lexers, strict=True)
     )
     return (
@@ -123,6 +130,8 @@ _BLOCK = """
   font-family:var(--mono);font-size:.68rem;letter-spacing:.06em;color:var(--ink-faint)}
 .code-head .lang{text-transform:uppercase;letter-spacing:.1em}
 .code-head .title{color:var(--ink-soft);letter-spacing:0;font-size:.74rem}
+.code-title{padding:.45rem 1.25rem 0;font-family:var(--mono);font-size:.74rem;
+  color:var(--ink-soft)}
 .code-head .extra{color:var(--ink-faint);letter-spacing:0}
 .code pre{margin:0;overflow-x:auto;padding:1rem 1.25rem}
 .code pre code{background:none;border:0;padding:0;font-size:.815rem;line-height:1.68;
