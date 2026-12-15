@@ -151,6 +151,7 @@ CSS = """
   padding:.35rem .5rem .35rem .9rem;background:var(--sunk);border:1px solid var(--rule-soft);
   border-radius:6px}
 .dv-cap{flex:1;font-size:.8rem;color:var(--ink-soft)}
+article > .dv-block{max-width:min(100%,58rem)}
 .dv-row{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-end}
 .dv-frame{margin:0;min-width:0;max-width:100%}
 .dv-frame figcaption{font-family:var(--mono);font-size:.7rem;color:var(--ink-faint);
