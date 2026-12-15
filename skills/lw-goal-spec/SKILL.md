@@ -54,7 +54,8 @@ At each turn end the hook judges the goal against the local base branch:
 | Verdict | Turn |
 |---|---|
 | `no-audit` | Held: no saved audit. Run `/lw-spec-audit`. |
-| `stale-audit` | Held: the audit read an older base commit and no row waits. Only a fresh audit can finish the goal. Run `/lw-spec-audit`. |
+| `stale-audit` | Held: no row waits, and the whole audit needs a fresh pass. The spec has a newer commit, the base branch moved more than `specs.carryMaxCommits` commits since a row was read, or git cannot find a read commit. Run `/lw-spec-audit`. |
+| `rows-touched` | Held: a move of the base branch changed a line or a file that a `done` row cites. The hold names each row and the files that touched it. Run the partial pass `/lw-spec-audit <spec> --rows <IDs>`. |
 | `unauthored-audit` | Held: no `spec-audit` reviewer file backs the rows. A fresh reviewer audits again. |
 | `open` | Held: rows at or below the goal level are `partly`, `missing`, `branch-only` or `uncommitted`. Build, land, audit. A stale audit with such rows gives `open` with the note "the audit read an older base commit". |
 | `review-owed`, `review-unverified`, `review-rejected` | Held, with `--codex` only. See section 7. |
@@ -65,8 +66,12 @@ At each turn end the hook judges the goal against the local base branch:
 | `agents-running` | Ends: agents or background jobs still run, and their notifications wake the session. |
 | `met` | Ends: every row is closed. The goal is finished. |
 
-The waiting set of a verdict is its open IDs, its blocked IDs, the open rows above the goal level
-and the open Codex findings. Progress is a waiting set that is a strict subset of the smallest set
+A move of the base branch that changes no line and no file that a `done` row cites keeps the audit
+fresh. The hook judges the rows as they are and holds no turn for the move. `ah spec goal status`
+prints `audit: carried from <read> to <head>, <n> commits, no row touched`, or the touched rows.
+
+The waiting set of a verdict is its open IDs, its blocked IDs, the touched rows, the open rows above
+the goal level and the open Codex findings. Progress is a waiting set that is a strict subset of the smallest set
 seen. Commits of other sessions and a moved base branch are no progress. A verdict that names
 the next step and no rows (`stale-audit`, `review-owed`, `review-unverified`, `push-owed`) is never
 progress and spends a budget of its own.
@@ -142,7 +147,7 @@ zero open rows and before a push or a blocked question.
 ## 8. Before the turn that finishes the goal
 
 Run `/lw-spec-audit <spec>`. The Stop hook reads only the saved audit, so a goal with no fresh
-audit holds the turn. Do not run the built-in `/goal` at the same time: its checker reads the chat
+audit holds the turn. After a `rows-touched` hold, the partial pass of the touched rows is enough. Do not run the built-in `/goal` at the same time: its checker reads the chat
 and refuses a question to the user.
 
 ## 9. Final report

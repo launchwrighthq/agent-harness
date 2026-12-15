@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_harness import config
-from agent_harness.spec import footprint, layout, store
+from agent_harness.spec import carry, footprint, layout, store
 from agent_harness.work import status as ws
 
 # An amendment is judged on its words. 400 keeps a two-paragraph change whole, where the
@@ -929,31 +929,62 @@ def record(args: argparse.Namespace) -> int:
     return 0
 
 
+def carry_note(audit: dict[str, Any]) -> tuple[str, dict[str, carry.TouchedRow]]:
+    """What the moves of the base branch since the audit mean for it: the words after the
+    Audited line, and the `done` rows that a move touched, by ID."""
+    base = store.base_of(audit)
+    read = store.head_of(audit)
+    head = store.branch_commit(base)
+    carried = carry.check(audit, head, lambda args: store.git(args, None), carry.max_commits)
+    if carried.stale == "base":
+        return f" {base} has moved since: re-audit.", {}
+    if carried.stale == "spec":
+        return f" {base} changed the spec since: re-audit.", {}
+    if store.spec_moved(audit):
+        return " The spec has a newer commit in its own repository: re-audit.", {}
+    if carried.rows:
+        ids = [row.id for row in carried.rows]
+        note = f" {base} moved since and touched {', '.join(ids)}: re-audit --rows {','.join(ids)}."
+        return note, {row.id: row for row in carried.rows}
+    if carried.counts:
+        oldest = max(carried.counts, key=carried.counts.__getitem__)
+        moved = f"{carry.commits(carried.counts[oldest])}, no row touched"
+        return f" Read at {oldest[:9]}, carried to {str(head)[:9]}, {moved}.", {}
+    if read == head:
+        return "", {}
+    return f" Read at {(read or 'unknown')[:9]}, carried to {str(head)[:9]}.", {}
+
+
+def touched_cell(row: dict[str, Any], touched: carry.TouchedRow) -> str:
+    return f"{'; '.join(touched.reasons)}. Read at {touched.read[:9]}: {row.get('evidence')}"
+
+
 def render_table(audit: dict[str, Any]) -> str:
     rows = list(audit.get("rows", []))
-    states = [row.get("state") for row in rows]
-    done = states.count("done")
+    note, touched = carry_note(audit)
     deferred = [row for row in rows if row.get("state") == "deferred-by-operator"]
     opened = [row for row in rows if row.get("state") in store.OPEN_STATES]
     blocked = [row for row in rows if row.get("state") == store.BLOCKED]
+    moved = [row for row in rows if row.get("state") == "done" and row.get("id") in touched]
+    closed = [row for row in rows if row.get("state") == "done" and row.get("id") not in touched]
+    done = len(closed)
     counts = f"Done: {done} of {len(rows)}. Not done: {len(opened)}. Needs you: {len(blocked)}."
+    if moved:
+        counts += f" Touched: {len(moved)}."
     if deferred:
         counts += f" Deferred by you: {len(deferred)}."
     base = store.base_of(audit)
     sha = (store.head_of(audit) or "unknown")[:9]
-    audited = f"Audited {base} {sha} at {local_clock(audit.get('audited_at'))}."
-    if store.branch_commit(base) != store.head_of(audit):
-        audited += f" {base} has moved since: re-audit."
-    elif store.spec_moved(audit):
-        audited += " The spec has a newer commit in its own repository: re-audit."
+    audited = f"Audited {base} {sha} at {local_clock(audit.get('audited_at'))}.{note}"
 
     ordered = [
-        *((row, row.get("evidence")) for row in opened),
-        *((row, row.get("question")) for row in blocked),
-        *((row, row.get("quote")) for row in deferred),
-        *((row, row.get("evidence")) for row in rows if row.get("state") == "done"),
+        *((row, row.get("state"), row.get("evidence")) for row in opened),
+        *((row, "touched", touched_cell(row, touched[row["id"]])) for row in moved),
+        *((row, row.get("state"), row.get("question")) for row in blocked),
+        *((row, row.get("state"), row.get("quote")) for row in deferred),
+        *((row, row.get("state"), row.get("evidence")) for row in closed),
     ]
-    waiting = store.open_ids(audit) + store.blocked_ids(audit)
+    waiting = store.open_ids(audit) + [row["id"] for row in moved] + store.blocked_ids(audit)
     status = (
         f"Status line: in-progress - open: {', '.join(waiting)}"
         if waiting
@@ -969,8 +1000,8 @@ def render_table(audit: dict[str, Any]) -> str:
             "|---|---|---|---|",
             *(
                 f"| {cell(row.get('id'))} | {cell(row.get('requirement'))} | "
-                f"{cell(row.get('state'))} | {cell(say)} |"
-                for row, say in ordered
+                f"{cell(state)} | {cell(say)} |"
+                for row, state, say in ordered
             ),
             "",
             status,

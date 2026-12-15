@@ -666,13 +666,6 @@ def judge(
     return verdict, head
 
 
-def _carry_cap(cwd: Path) -> int:
-    cap = config.load(config.find_root(cwd)).get("specs.carryMaxCommits")
-    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
-        raise SystemExit(f"goal-spec: specs.carryMaxCommits is {cap!r}, not a count of commits")
-    return cap
-
-
 def carries_of(
     audits: dict[str, dict[str, Any] | None],
     head: str | None,
@@ -686,7 +679,7 @@ def carries_of(
         return store.git(args, cwd)
 
     return {
-        stem: carry.check(saved, head, run, lambda: _carry_cap(cwd))
+        stem: carry.check(saved, head, run, lambda: carry.max_commits(cwd))
         for stem, saved in audits.items()
         if saved and stem not in skip
     }

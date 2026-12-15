@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -517,3 +518,90 @@ def test_refuses_to_digest_a_row_id_that_no_spec_holds(root: Path) -> None:
 
     assert done.returncode == 1
     assert done.stderr == "ah spec audit: --rows names no requirement row: R9\n"
+
+
+def table(root: Path) -> list[str]:
+    env = {k: v for k, v in os.environ.items() if k != "AGENT_STATE_DIR"}
+    done = subprocess.run(
+        [sys.executable, str(LAUNCHER), "spec", "audit", "table", SPEC],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    return done.stdout.splitlines()
+
+
+def land(root: Path, path: str, text: str) -> str:
+    (root / path).write_text(text, encoding="utf-8")
+    git(root, "add", path)
+    git(root, "commit", "--quiet", "-m", f"a peer changes {path}")
+    return git(root, "rev-parse", "trunk")
+
+
+def test_table_carries_an_audit_across_a_move_outside_every_footprint(root: Path) -> None:
+    read = git(root, "rev-parse", "trunk")
+    write_saved(root, read, make_row("R1", paths=["a.py:1"], read=read))
+    head = land(root, "b.py", "two = 2\n")
+
+    lines = table(root)
+
+    assert lines[1] == "Done: 1 of 1. Not done: 0. Needs you: 0."
+    assert lines[2].endswith(
+        f". Read at {read[:9]}, carried to {head[:9]}, 1 commit, no row touched."
+    )
+    assert "| R1 | R1 | done | a.py |" in lines
+    assert lines[-1] == f"Status line: implemented - 1 rows done, audited at trunk {read[:9]}"
+
+
+def test_table_shows_a_row_whose_cited_lines_a_move_changed_as_touched(root: Path) -> None:
+    read = git(root, "rev-parse", "trunk")
+    write_saved(
+        root,
+        read,
+        make_row("R1", paths=["a.py:1"], read=read),
+        make_row("R2", paths=[".agents/harness.toml"], read=read),
+    )
+    land(root, "a.py", "one = 2\n")
+
+    lines = table(root)
+
+    assert lines[1] == "Done: 1 of 2. Not done: 0. Needs you: 0. Touched: 1."
+    assert lines[2].endswith(". trunk moved since and touched R1: re-audit --rows R1.")
+    assert [line for line in lines if line.startswith("| R")] == [
+        f"| R1 | R1 | touched | a.py line 1 changed. Read at {read[:9]}: a.py |",
+        "| R2 | R2 | done | a.py |",
+    ]
+    assert lines[-1] == "Status line: in-progress - open: R1"
+
+
+def test_table_asks_for_a_full_audit_when_the_move_changes_the_spec(root: Path) -> None:
+    read = git(root, "rev-parse", "trunk")
+    write_saved(root, read, make_row("R1", paths=["a.py:1"], read=read))
+    land(root, SPEC, (root / SPEC).read_text(encoding="utf-8") + "\nA new line.\n")
+
+    lines = table(root)
+
+    assert lines[2].endswith(". trunk changed the spec since: re-audit.")
+    assert "| R1 | R1 | done | a.py |" in lines
+
+
+def test_table_asks_for_a_full_audit_when_the_move_passes_the_commit_cap(root: Path) -> None:
+    read = git(root, "rev-parse", "trunk")
+    write_saved(root, read, make_row("R1", paths=["a.py:1"], read=read))
+    toml = (root / ".agents" / "harness.toml").read_text(encoding="utf-8")
+    land(root, ".agents/harness.toml", toml + "carryMaxCommits = 0\n")
+
+    lines = table(root)
+
+    assert lines[2].endswith(". trunk has moved since: re-audit.")
+
+
+def test_table_adds_no_carry_words_when_the_base_did_not_move(root: Path) -> None:
+    read = git(root, "rev-parse", "trunk")
+    write_saved(root, read, make_row("R1", paths=["a.py:1"], read=read))
+
+    lines = table(root)
+
+    assert re.fullmatch(rf"Audited trunk {read[:9]} at [^.]+\.", lines[2])

@@ -11,8 +11,10 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from agent_harness import config
 from agent_harness.spec import footprint, store
 
 WATCHED = "done"
@@ -165,6 +167,14 @@ def touched_rows(
         if touched is not None:
             out.append(touched)
     return tuple(out)
+
+
+def max_commits(cwd: Path | None = None) -> int:
+    """`specs.carryMaxCommits` of the project that holds `cwd`."""
+    cap = config.load(config.find_root(cwd)).get("specs.carryMaxCommits")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        raise SystemExit(f"ah spec: specs.carryMaxCommits is {cap!r}, not a count of commits")
+    return cap
 
 
 def check(audit: dict[str, Any], head: str | None, git: Git, cap: Callable[[], int]) -> Carry:

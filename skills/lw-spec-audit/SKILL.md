@@ -21,12 +21,12 @@ Read the base branch, then run the digest from the checkout you audit:
 
 ```bash
 ah config get harness.baseBranch
-ah spec audit digest <spec> [--base <branch>]
+ah spec audit digest <spec> [--base <branch>] [--rows <IDs>]
 ```
 
 `--base` defaults to `harness.baseBranch`. A path, a file name or a stem resolves in the spec
 folders of `specs.dirs` and their archives. `--open` adds every unsettled spec. `--json` prints
-data. `--session <id>` adds every spec the session named and the user's later messages as
+data. `--rows R3,R7` prints only those rows, for a partial pass. `--session <id>` adds every spec the session named and the user's later messages as
 amendment candidates. In Codex, pass the paths and the amendments of the current conversation.
 When no session history is available, the amendments are unknown. Say so in the report. An empty
 list of candidates then does not mean "no amendments".
@@ -53,6 +53,7 @@ Spec: <absolute spec path>
 Stem: <stem>
 Level: <built, merged, pushed, deployed or proven; merged when no goal names one>
 Branch: <at level built, the branch that holds the work; else none>
+Rows: <for a partial pass, the IDs of --rows, such as R3,R7; else all>
 Digest:
 <this spec's part of the digest, pasted whole, with its Base line>
 
@@ -80,19 +81,46 @@ Rules:
    agent, a plan or a brief is `missing`.
 7. `blocked` needs `question`: the one question the user must answer.
 8. States: done, partly, missing, branch-only, uncommitted, deferred-by-operator, blocked.
-   A row is {"id", "requirement", "state", "evidence"}, plus "quote" or "question". Evidence
-   names a file and line, a commit, an observed check, or the search that found nothing.
-9. Find the material gaps together in the first pass, one finding per root cause. On a later
-   pass, check the fixes and their direct regressions only. Do not start a new broad hunt for
-   edge cases, and do not raise the bar for acceptance. Before you record, compare
-   `git rev-parse <base branch>` with the Base line. If it moved, check again each row that the
-   new commits touch.
-10. Write one row for each Done means ID. Every row names its evidence. `record` refuses an
-    empty rows file, a row with empty evidence, and a Done means ID with no row.
-11. Run record yourself, so your own agent file backs the audit:
-    python3 .claude/agent-harness/bin/ah spec audit record <stem> --rows .claude/state/rows/spec-audit-<stem>.json --level <level>
-12. Return the table that record prints, as it is, and nothing else.
+   A row is {"id", "requirement", "state", "evidence"}, plus "quote" or "question", and
+   "paths" on a done row. Evidence names a file and line, a commit, an observed check, or the
+   search that found nothing.
+9. A done row lists in "paths" each file that its evidence read, at the commit of the Base
+   line, relative to the repository root. Add ":<line>" or ":<first>-<last>" where the
+   evidence cites lines, such as "src/run.py:88-120". A path without lines covers the whole
+   file. Cite each file the behavior goes through, the route table and the config included.
+   A later move of the base branch reopens the row only when it changes a cited line or file.
+10. Find the material gaps together in the first pass, one finding per root cause. On a later
+    pass, check the fixes and their direct regressions only. Do not start a new broad hunt for
+    edge cases, and do not raise the bar for acceptance. Judge the commit of the Base line. A
+    move of the base branch during the review needs no second check: the Stop hook judges the
+    move from that commit.
+11. When Rows names IDs, judge only those rows and write only them in the rows file. Otherwise
+    write one row for each Done means ID. Every row names its evidence. `record` refuses an
+    empty rows file, a row with empty evidence, a done row without paths, a path that is no
+    file at the Base commit, and a Done means ID with no row.
+12. Run record yourself, so your own agent file backs the audit. <Base commit> is the commit of
+    the Base line. For a partial pass, add --update <Rows>:
+    python3 .claude/agent-harness/bin/ah spec audit record <stem> --rows .claude/state/rows/spec-audit-<stem>.json --level <level> --read <Base commit>
+13. Return the table that record prints, as it is, and nothing else.
 ```
+
+`record --update R3,R7` replaces only those rows of the saved audit. Every other row keeps its
+row, its `paths` and the commit it was read at, and the saved level stays unless `--level` names
+one. `record` without `--read` stores the base head and prints
+`ah spec audit: warning: no --read commit; the audit claims the base head <sha>`.
+
+### A partial pass
+
+When the `goal-spec` hook holds with `rows-touched`, a move of the base branch changed a line or
+a file that some `done` rows cite. Audit only those rows:
+
+```bash
+ah spec audit digest <spec> --rows R3,R7
+```
+
+Give the reviewer the same prompt with `Rows: R3,R7` and that digest. Rule 10 applies: the
+reviewer checks the change and its direct regressions, with no new broad hunt. The reviewer
+records with `--update R3,R7`. A row that the pass reopens gives the ordinary `open` verdict.
 
 A requirement at `proven` needs evidence that already exists. The reviewer takes no account action
 and runs no check that changes an external system. Never write reviewer metadata or a transcript
@@ -112,8 +140,16 @@ Open with the three lines of `.claude/rules/lw/operator-report.md`, then print t
 ah spec audit table <spec>
 ```
 
-The table says "<base> has moved since: re-audit." when the base branch moved after the audit. A
-spec can sit in a nested git repository, such as `private/specs`. Then `record` also saves the
+When the base branch moved after the audit, the table runs the carry check of the Stop hook:
+
+| Move | The Audited line ends with | Rows |
+|---|---|---|
+| No cited line or file changed | "Read at <read>, carried to <head>, <n> commits, no row touched." | As saved. |
+| A cited line or file changed | "<base> moved since and touched R3: re-audit --rows R3." | The state `touched`, with the changed lines and the old evidence. |
+| The spec file changed on the base branch | "<base> changed the spec since: re-audit." | As saved. |
+| More than `specs.carryMaxCommits` commits, or an unknown read commit | "<base> has moved since: re-audit." | As saved. |
+
+A spec can sit in a nested git repository, such as `private/specs`. Then `record` also saves the
 commit of that repository. A newer commit of the spec in that repository makes the audit stale, and
 the table says so. The table ends with the `Status:` line that the audit supports. Print it as a suggestion. This skill never
 edits a `Status:` line, and never settles a spec with an open row.
@@ -148,7 +184,9 @@ the user waives a finding. To dispute one, write the reason per finding ID to a 
 | Auditing from the builder's own context | A fresh reviewer gets the digest and nothing else. |
 | Accepting a deferral with no quote | Only the user's quoted words make `deferred-by-operator`. |
 | Searching only the identifier the spec names | Search for the concept. A deliverable can ship under another name. |
-| Recording after the base branch moved | Compare with the Base line, check again, then record. |
+| Recording without `--read` | Pass the commit of the Base line. Without it, the audit claims a base head that the reviewer never read. |
+| A done row with no `paths`, or with fewer files than its evidence read | List each file the evidence read, with line ranges, at the Base commit. |
+| A full audit after a `rows-touched` hold | Run the partial pass: `digest --rows`, then `record --update`. |
 | The main agent writes the rows or runs `record` | The reviewer runs `record`, or the Stop hook refuses the audit. |
 | Skipping a later chat message because the spec did not change | A message that changed the scope is an `A` row. |
 | Waiving a Codex finding yourself | Dispute it with `--reply <file>`. Only the user waives. |
