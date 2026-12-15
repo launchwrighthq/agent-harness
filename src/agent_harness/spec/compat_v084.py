@@ -3,8 +3,10 @@
 It renders a source to the page that agent-harness v0.8.4 wrote, so `ah spec compat` can compare
 that page with the page of the current engine. `ah spec render` never imports this module, and
 this module imports no module of the current engine: it holds its own copy of each v0.8.4 rule.
-The regexes copy JavaScript, as the v0.8.4 renderer did. This module goes in agent-harness 0.10.0.
+The regexes copy JavaScript, as the v0.8.4 renderer did.
 """
+
+# lw-gap D3: delete this module and `ah spec compat` in agent-harness 0.10.0.
 
 from __future__ import annotations
 
