@@ -5,15 +5,16 @@ and through the Codex adapter. The answer must have the shape that the client re
 adapter turns an ask into a deny, so an `ask` fixture expects a deny through it. A fixture of
 `ENV_GUARDS` that expects a deny and names a plain env file of the project
 (`harness.plainEnvFiles`) does not run: the project opened that name. It prints one SKIP line.
-
 The portability checks follow: each skill resolves through its `.agents/skills` link, the guards
 whose answer depends on the checkout run from a worktree subfolder of a scratch repository, and
-the case `global-hooks` runs each global git hook once at `run` and never at `skip`.
+the case `global-hooks` runs each global git hook once at `run` and never at `skip`. The case
+`vendor` checks each wheel of the installed `vendor/` against its `SHA256SUMS`.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -583,6 +584,50 @@ def _global_hooks_detail(runs: Counter[str], mode: str, chained: bool) -> str:
     return ""
 
 
+SUMS_FILE = "SHA256SUMS"
+
+
+def _listed_sums(sums: Path) -> dict[str, str]:
+    """The `sha256sum` lines of `sums`: file name to hex digest. A `*` marks binary mode."""
+    listed: dict[str, str] = {}
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.strip().partition(" ")
+        if digest and name:
+            listed[name.strip().lstrip("*")] = digest.lower()
+    return listed
+
+
+def _wheel_detail(wheel: Path, listed: dict[str, str]) -> str:
+    want = listed.get(wheel.name)
+    if want is None:
+        return f"{SUMS_FILE} has no line for it"
+    got = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    return "" if got == want else f"its sha256 {got} is not the {want} of {SUMS_FILE}"
+
+
+def run_vendor_check(engine: Path) -> list[Result]:
+    """The case `vendor`: each wheel under `<engine>/vendor/<name>/<version>/` has the digest
+    that the `SHA256SUMS` beside it lists, so a changed byte fails."""
+    results: list[Result] = []
+    folders = sorted(path for path in (engine / "vendor").glob("*/*") if path.is_dir())
+    for folder in folders:
+        label = folder.relative_to(engine / "vendor").as_posix()
+        sums = folder / SUMS_FILE
+        try:
+            listed = _listed_sums(sums)
+        except OSError as error:
+            results.append(Result("vendor", "sha256", label, f"cannot read {SUMS_FILE}: {error}"))
+            continue
+        wheels = sorted(folder.glob("*.whl"))
+        for wheel in wheels:
+            results.append(
+                Result("vendor", "sha256", f"{label}/{wheel.name}", _wheel_detail(wheel, listed))
+            )
+        for name in sorted(set(listed) - {wheel.name for wheel in wheels}):
+            results.append(Result("vendor", "sha256", f"{label}/{name}", "the file is missing"))
+    return results
+
+
 GIT_CONFIG_SKIP = "skipped: --no-git-config"
 
 
@@ -649,6 +694,7 @@ def main(argv: list[str]) -> int:
         *run_selftest(plan, root, plain_env_files(cfg)),
         *run_portability(plan, root),
         *run_global_hooks(plan, root, git_config=args.git_config),
+        *run_vendor_check(root / ENGINE_DIR),
     ]
     for result in results:
         print(result.line())

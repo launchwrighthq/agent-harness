@@ -16,6 +16,7 @@ FIXTURES = PACKAGE / "tests" / "fixtures" / "spec-render"
 
 CASES = [
     ("constructs", "docs/specs/constructs.md", "docs/specs/dist/constructs.html", 5),
+    ("blocks", "docs/specs/blocks.md", "docs/specs/dist/blocks.html", 5),
     (
         "2026-01-02-archived-plan",
         "docs/superpowers/plans/archive/2026-01-02-archived-plan.md",
@@ -23,10 +24,13 @@ CASES = [
         2,
     ),
 ]
-# The images each fixture shows. The renderer refuses an image whose file is missing.
+# The images each fixture shows. The renderer refuses an image whose file is missing. A file
+# that `fixtures/spec-render/assets/` holds is copied, and any other one is empty.
 ASSETS = {
     "constructs": ("docs/specs/assets/drawing.png", "docs/specs/assets/session.webm",
                    "docs/specs/assets/icon.svg"),
+    "blocks": ("docs/specs/assets/blocks/board.en.html", "docs/specs/assets/blocks/board.ru.html",
+               "docs/specs/assets/blocks/screen.png"),
     "2026-01-02-archived-plan": ("docs/superpowers/plans/assets/one.png",),
 }
 
@@ -34,7 +38,8 @@ ASSETS = {
 def write_assets(root: Path, case: str) -> None:
     for asset in ASSETS[case]:
         (root / asset).parent.mkdir(parents=True, exist_ok=True)
-        (root / asset).write_bytes(b"")
+        own = FIXTURES / "assets" / asset.split("/assets/", 1)[1]
+        (root / asset).write_bytes(own.read_bytes() if own.is_file() else b"")
 
 
 def run_ah(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:

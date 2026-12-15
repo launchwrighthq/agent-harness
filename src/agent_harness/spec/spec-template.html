@@ -348,6 +348,7 @@ footer{
   main{padding:0}
   .code,.scroller{box-shadow:none}
 }
+{{EXTENSION_CSS}}
 </style>
 </head>
 <body>
@@ -512,6 +513,9 @@ footer{
     else if (e.key === 'ArrowRight') show(at + 1);
   });
 })();
+</script>
+<script>
+{{EXTENSION_SCRIPT}}
 </script>
 </body>
 </html>

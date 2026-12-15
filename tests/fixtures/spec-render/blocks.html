@@ -1,0 +1,896 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Every block kind and mark of the dialect</title>
+<!-- Status: draft -->
+<style>
+:root{
+  --ground:#F4F7F6;
+  --surface:#FFFFFF;
+  --sunk:#EDF2F1;
+  --ink:#0F1A19;
+  --ink-soft:#546360;
+  --ink-faint:#7C8B88;
+  --rule:#D9E2E0;
+  --rule-soft:#E6EDEB;
+  --accent:#15605A;
+  --accent-soft:#E2EFEC;
+  --signal:#9A5B08;
+  --signal-soft:#F7EEDF;
+  --danger:#8C2B2B;
+  --danger-soft:#F8E9E7;
+  /* The kind badge, and the ONLY thing that differs between a specification, a plan and a
+     QA report. Everything else on this page is shared, so there is no second stylesheet to
+     drift. Each pair must be defined in all three blocks: this one, the
+     prefers-color-scheme block, and the explicit [data-theme="dark"] block. */
+  --kind-spec:#15605A;
+  --kind-spec-soft:#E2EFEC;
+  --kind-plan:#9A5B08;
+  --kind-plan-soft:#F7EEDF;
+  --kind-qa:#6B3FA0;
+  --kind-qa-soft:#EFE8F7;
+  --shadow:0 1px 2px rgba(15,26,25,.05),0 8px 24px -16px rgba(15,26,25,.24);
+  --serif:Georgia,"Times New Roman",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --rail:16.5rem;
+  --measure:68ch;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --ground:#0D1413;
+    --surface:#141E1D;
+    --sunk:#101917;
+    --ink:#DBE4E2;
+    --ink-soft:#94A6A3;
+    --ink-faint:#71837F;
+    --rule:#243231;
+    --rule-soft:#1C2827;
+    --accent:#63C0B3;
+    --accent-soft:#16302D;
+    --signal:#DCA648;
+    --signal-soft:#2E2617;
+    --danger:#E08A8A;
+    --danger-soft:#311E1E;
+    --kind-spec:#63C0B3;
+    --kind-spec-soft:#16302D;
+    --kind-plan:#DCA648;
+    --kind-plan-soft:#2E2617;
+    --kind-qa:#B79AE0;
+    --kind-qa-soft:#241B33;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px -16px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#0D1413;
+  --surface:#141E1D;
+  --sunk:#101917;
+  --ink:#DBE4E2;
+  --ink-soft:#94A6A3;
+  --ink-faint:#71837F;
+  --rule:#243231;
+  --rule-soft:#1C2827;
+  --accent:#63C0B3;
+  --accent-soft:#16302D;
+  --signal:#DCA648;
+  --signal-soft:#2E2617;
+  --danger:#E08A8A;
+  --danger-soft:#311E1E;
+  --kind-spec:#63C0B3;
+  --kind-spec-soft:#16302D;
+  --kind-plan:#DCA648;
+  --kind-plan-soft:#2E2617;
+  --kind-qa:#B79AE0;
+  --kind-qa-soft:#241B33;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px -16px rgba(0,0,0,.7);
+}
+
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;
+  background:var(--ground);
+  color:var(--ink);
+  font-family:var(--sans);
+  font-size:16px;
+  line-height:1.65;
+  font-feature-settings:"kern","liga";
+}
+a{color:var(--accent);text-underline-offset:.18em;text-decoration-thickness:from-font}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px}
+
+/* ---------- shell ---------- */
+.shell{display:grid;grid-template-columns:var(--rail) minmax(0,1fr);gap:0;max-width:96rem;margin:0 auto}
+
+/* ---------- rail ---------- */
+.rail{
+  position:sticky;top:0;align-self:start;height:100vh;
+  display:flex;flex-direction:column;
+  border-right:1px solid var(--rule);
+  background:var(--ground);
+}
+.rail-head{padding:2.25rem 1.5rem 1.1rem;border-bottom:1px solid var(--rule-soft);display:flex;flex-direction:column;gap:.45rem}
+.wordmark{font-family:var(--mono);font-size:.95rem;font-weight:600;letter-spacing:-.01em;color:var(--ink)}
+.wordmark span{color:var(--accent)}
+/* The kind badge. `align-self` keeps it the width of its own word inside the column the
+   rail head lays out, so it reads as a badge rather than a full-width band. */
+.rail-sub{
+  align-self:flex-start;
+  font-family:var(--mono);font-size:.65rem;font-weight:600;
+  letter-spacing:.12em;text-transform:uppercase;
+  padding:.18rem .5rem;border:1px solid currentColor;border-radius:3px;
+  color:var(--ink-faint);
+}
+.rail-sub.kind-spec{color:var(--kind-spec);background:var(--kind-spec-soft)}
+.rail-sub.kind-plan{color:var(--kind-plan);background:var(--kind-plan-soft)}
+.rail-sub.kind-qa{color:var(--kind-qa);background:var(--kind-qa-soft)}
+.toc{overflow-y:auto;padding:1rem .75rem 3rem;flex:1}
+.toc ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
+.toc a{
+  display:grid;grid-template-columns:2rem 1fr;gap:.35rem;align-items:baseline;
+  padding:.4rem .65rem;border-radius:4px;text-decoration:none;
+  color:var(--ink-soft);font-size:.845rem;line-height:1.35;
+}
+.toc a:hover{background:var(--rule-soft);color:var(--ink)}
+.toc a .n{font-family:var(--mono);font-size:.72rem;color:var(--ink-faint);font-variant-numeric:tabular-nums}
+.toc a.active{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.toc a.active .n{color:var(--accent)}
+
+/* ---------- main ---------- */
+main{padding:3.5rem clamp(1.25rem,4vw,4.5rem) 8rem;min-width:0}
+.doc-head{max-width:var(--measure);margin-bottom:3.5rem}
+.doc-title{
+  font-family:var(--serif);font-weight:600;font-size:clamp(2.1rem,4.6vw,3.1rem);
+  line-height:1.08;letter-spacing:-.02em;margin:0 0 1.1rem;text-wrap:balance;
+}
+/* flex-direction is stated explicitly: the generic `ul,ol` rule below sets
+   column, and .meta only wins the properties it names. */
+.meta{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;
+  gap:.5rem;margin:0 0 1.6rem;padding:0;list-style:none}
+.meta .chip{flex:0 0 auto}
+.chip{
+  font-family:var(--mono);font-size:.7rem;letter-spacing:.06em;text-transform:uppercase;
+  padding:.28rem .6rem;border:1px solid var(--rule);border-radius:3px;color:var(--ink-soft);background:var(--surface);
+}
+.chip.is-live{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.standfirst{font-size:1.075rem;line-height:1.6;color:var(--ink-soft);margin:0;max-width:60ch}
+.standfirst strong{color:var(--ink);font-weight:600}
+
+article{max-width:none}
+article > *{max-width:var(--measure)}
+article > .scroller,article > .code,article > .figure{max-width:min(100%,58rem)}
+
+/* A numbered heading hangs its number in a 2.6rem gutter: the eyebrow is an inline-block of
+   that width, pulled into the padding by the negative indent, so a wrapped title lines up
+   under its own first word. It is not a grid. A grid item is a block, and a selection copied
+   across a block boundary pastes as two lines, `4` then `The section title`. */
+h2,h3,h4{scroll-margin-top:1.5rem;text-wrap:balance;padding-left:2.6rem;text-indent:-2.6rem}
+h2{
+  font-family:var(--serif);font-weight:600;font-size:1.72rem;line-height:1.2;letter-spacing:-.015em;
+  margin:4.25rem 0 1.35rem;padding-top:1.5rem;border-top:1px solid var(--rule);
+}
+h3{
+  font-family:var(--sans);font-weight:600;font-size:1.055rem;line-height:1.35;letter-spacing:-.005em;
+  margin:2.6rem 0 .9rem;
+}
+h4{
+  font-family:var(--sans);font-weight:600;font-size:.92rem;line-height:1.4;letter-spacing:-.005em;
+  margin:2.1rem 0 .7rem;
+}
+/* text-indent inherits, so every inline-block inside a heading resets it, or its own first
+   line starts 2.6rem to the left. white-space:pre keeps the eyebrow's trailing space a real
+   character, so the copied text reads `4. The` rather than `4.The`. */
+h2 .eyebrow,h3 .eyebrow,h4 .eyebrow{
+  display:inline-block;width:2.6rem;text-indent:0;white-space:pre;
+  font-family:var(--mono);font-weight:500;color:var(--accent);
+  font-variant-numeric:tabular-nums;letter-spacing:0;
+}
+/* A heading the source did not number has nothing to hang in the gutter. */
+h2.no-eyebrow,h3.no-eyebrow,h4.no-eyebrow{padding-left:0;text-indent:0}
+h2 .eyebrow{font-size:.82rem}
+h3 .eyebrow,h4 .eyebrow{font-size:.75rem;color:var(--ink-faint)}
+/* The copy button is appended by the script below, so a page read without JavaScript has no
+   dead control. It carries no text, so a selection swept across the heading does not pick
+   it up. */
+.copy{
+  display:inline-block;vertical-align:middle;margin-left:.5rem;padding:.2rem;
+  border:0;border-radius:3px;background:none;color:var(--ink-faint);cursor:pointer;
+  line-height:0;text-indent:0;user-select:none;opacity:0;transition:opacity .12s,color .12s;
+}
+h2:hover .copy,h3:hover .copy,h4:hover .copy,.copy:focus-visible,.copy.is-copied,.copy.is-failed{opacity:1}
+.copy:hover{color:var(--accent);background:var(--accent-soft)}
+.copy svg{width:15px;height:15px;display:block}
+.copy .tick{display:none}
+.copy.is-copied{color:var(--accent)}
+.copy.is-copied .sheet{display:none}
+.copy.is-copied .tick{display:block}
+.copy.is-failed{color:var(--danger)}
+@media (hover:none){.copy{opacity:1}}
+
+p{margin:0 0 1.05rem}
+strong{font-weight:600;color:var(--ink)}
+
+ul,ol{margin:0 0 1.15rem;padding-left:1.35rem;display:flex;flex-direction:column;gap:.5rem}
+li{padding-left:.2rem}
+li > ul,li > ol{margin:.5rem 0 0}
+ol{counter-reset:none}
+ol > li::marker{font-family:var(--mono);font-size:.85em;color:var(--accent);font-variant-numeric:tabular-nums}
+ul > li::marker{color:var(--ink-faint)}
+
+code{
+  font-family:var(--mono);font-size:.855em;
+  background:var(--sunk);border:1px solid var(--rule-soft);border-radius:3px;
+  padding:.08em .32em;color:var(--ink);
+  /* Inline spans carry long env vars and URIs. Without this they refuse to
+     break and push the whole page into a horizontal scroll on narrow screens. */
+  overflow-wrap:anywhere;
+}
+h2 code,h3 code,h4 code{font-size:.8em}
+
+.code{
+  position:relative;margin:0 0 1.6rem;border:1px solid var(--rule);border-radius:6px;
+  background:var(--surface);box-shadow:var(--shadow);overflow:hidden;
+}
+.code::before{
+  content:attr(data-lang);position:absolute;top:0;right:0;
+  font-family:var(--mono);font-size:.63rem;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--ink-faint);background:var(--sunk);
+  border-left:1px solid var(--rule-soft);border-bottom:1px solid var(--rule-soft);
+  border-radius:0 6px 0 6px;padding:.28rem .6rem;
+}
+.code pre{margin:0;overflow-x:auto;padding:1.15rem 1.25rem}
+.code code{background:none;border:0;padding:0;font-size:.815rem;line-height:1.68;color:var(--ink);overflow-wrap:normal;white-space:pre}
+
+.scroller{overflow-x:auto;margin:0 0 1.6rem;border:1px solid var(--rule);border-radius:6px;background:var(--surface);box-shadow:var(--shadow)}
+table{border-collapse:collapse;width:100%;font-size:.87rem}
+
+/* A TABLE THAT CARRIES A SCREENSHOT SPLITS ITS COLUMNS EVENLY. A portrait phone capture belongs
+   in a table cell, near life size: auto layout sizes the column to the caption beside it and
+   shrinks the shot to a fraction of its width. Fixed layout over a 58rem track gives each of
+   two columns about 464px, near the width of a phone screen. A landscape shot never goes in a
+   table: squeezed into one cell a desktop screen is unreadable. */
+table:has(img),table:has(video){table-layout:fixed}
+td img,td video{margin-bottom:0}
+thead th{
+  text-align:left;font-family:var(--mono);font-weight:500;font-size:.68rem;
+  letter-spacing:.09em;text-transform:uppercase;color:var(--ink-faint);
+  padding:.72rem 1rem;background:var(--sunk);border-bottom:1px solid var(--rule);white-space:nowrap;
+}
+tbody td{padding:.72rem 1rem;border-bottom:1px solid var(--rule-soft);vertical-align:top;line-height:1.55}
+tbody tr:last-child td{border-bottom:0}
+tbody td:first-child{color:var(--ink);font-weight:500}
+
+blockquote{
+  margin:0 0 1.6rem;padding:.1rem 0 .1rem 1.25rem;
+  border-left:3px solid var(--accent);color:var(--ink-soft);font-style:normal;
+}
+blockquote p{margin:0 0 .6rem}
+blockquote p:last-child{margin-bottom:0}
+
+/* An image is a file in the domain's assets/, referenced relatively. `max-width:100%` is
+   what keeps a full-width screenshot inside the measure instead of pushing the page into a
+   horizontal scroll; `height:auto` keeps its aspect ratio while it does. */
+article img,article video{
+  display:block;max-width:100%;height:auto;
+  margin:0 0 1.6rem;border:1px solid var(--rule);border-radius:6px;background:var(--surface);
+}
+
+/* A recording is a screenshot that moves, so it gets the picture's own frame and nothing more.
+   `height:auto` above keeps a portrait capture portrait; without it the intrinsic 150px default
+   video height crops every phone recording to a letterbox. */
+article video{background:#000}
+
+/* `specs.missingAssets = "placeholder"`: the box that stands for an image with no file. */
+.missing-asset{
+  display:block;margin:0 0 1.6rem;padding:2rem 1rem;text-align:center;
+  border:1px dashed var(--rule);border-radius:6px;background:var(--surface);
+  font-family:var(--mono);font-size:.85rem;overflow-wrap:anywhere;
+}
+td .missing-asset{margin-bottom:0}
+
+/* Every article image opens in the gallery below: fitted first, actual size on a second click,
+   the arrow keys step through the page's images in document order. */
+article img{cursor:zoom-in}
+.gallery{
+  position:fixed;inset:0;z-index:100;display:none;flex-direction:column;
+  background:rgba(8,12,11,.97);color:#DBE4E2;font-family:var(--sans);
+}
+.gallery.is-open{display:flex}
+.gallery .stage{flex:1;min-height:0;overflow:auto;display:flex;padding:3.5rem 4.5rem 1rem}
+.gallery .stage img{
+  margin:auto;max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-in;
+  border:0;border-radius:4px;background:#fff;
+}
+.gallery.is-zoomed .stage img{max-width:none;max-height:none;cursor:zoom-out}
+.gallery .bar{display:flex;align-items:center;gap:1rem;padding:.75rem 1.25rem 1rem;font-size:.85rem}
+.gallery .bar .alt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gallery .bar .count{font-family:var(--mono);color:#94A6A3}
+.gallery button{
+  border:0;background:rgba(255,255,255,.08);color:inherit;border-radius:999px;
+  width:2.75rem;height:2.75rem;font-size:1.25rem;line-height:1;cursor:pointer;
+}
+.gallery button:hover{background:rgba(255,255,255,.16)}
+.gallery .close{position:absolute;top:.75rem;right:1rem}
+.gallery .prev,.gallery .next{position:absolute;top:50%;transform:translateY(-50%)}
+.gallery .prev{left:1rem}
+.gallery .next{right:1rem}
+
+/* A paragraph that is NOTHING but an image is a figure, and a figure gets the wide track above
+   rather than the 68ch measure. A drawing is read, not skimmed: at the measure a wide mockup
+   shrinks until its labels are too small to read. Prose with an image in the middle of a
+   sentence is still prose and keeps the measure. */
+figure.figure{margin:0}
+
+hr{border:0;border-top:1px solid var(--rule);margin:2.5rem 0}
+
+footer{
+  max-width:var(--measure);margin-top:5rem;padding-top:1.4rem;border-top:1px solid var(--rule);
+  font-family:var(--mono);font-size:.72rem;letter-spacing:.04em;color:var(--ink-faint);
+  display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;
+}
+
+@media (max-width:60rem){
+  .shell{grid-template-columns:1fr}
+  .rail{position:static;height:auto;border-right:0;border-bottom:1px solid var(--rule)}
+  .toc{max-height:15rem;padding-bottom:1.25rem}
+  main{padding-top:2.25rem}
+  h2,h3,h4{padding-left:0;text-indent:0}
+  h2 .eyebrow,h3 .eyebrow,h4 .eyebrow{width:auto}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.01ms !important;transition-duration:.01ms !important;scroll-behavior:auto !important}
+}
+@media print{
+  .rail,.copy,.gallery,.gallery.is-open{display:none}
+  .shell{display:block}
+  main{padding:0}
+  .code,.scroller{box-shadow:none}
+}
+
+.lw-tabs{display:flex;gap:.25rem;flex-wrap:wrap}
+html:not(.lw-js) .lw-tabs{display:none}
+.lw-tab{border:0;background:none;color:var(--ink-faint);font:inherit;font-size:.72rem;letter-spacing:.04em;padding:.25rem .6rem;border-radius:4px;cursor:pointer}
+.lw-tab[aria-selected="true"]{background:var(--surface);color:var(--accent);box-shadow:inset 0 0 0 1px var(--rule)}
+.lw-pane-label{display:block;font-family:var(--mono);font-size:.65rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-faint);margin:.4rem 0 .2rem}
+html.lw-js .lw-pane-label{display:none}
+.lw-pane[hidden]{display:none !important}
+@media print{.lw-tabs{display:none}.lw-pane[hidden]{display:block !important}html.lw-js .lw-pane-label{display:block}}
+
+:root{
+  --tk-keyword:#8A3B9E;--tk-string:#2C6E2A;--tk-number:#9A5B08;--tk-comment:#7C8B88;
+  --tk-function:#15605A;--tk-type:#1F5F99;--tk-property:#8C3B2B;--tk-regex:#A3401F;
+  --tk-operator:#546360;--tk-variable:#1F6F80;--tk-prompt:#7C8B88;--tk-out:#546360;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+  --tk-keyword:#D19AE6;--tk-string:#9CCB86;--tk-number:#DCA648;--tk-comment:#71837F;
+  --tk-function:#63C0B3;--tk-type:#7FB4E8;--tk-property:#E59C8A;--tk-regex:#E8A27F;
+  --tk-operator:#94A6A3;--tk-variable:#7CCCDB;--tk-prompt:#71837F;--tk-out:#94A6A3;
+  }
+}
+:root[data-theme="dark"]{
+  --tk-keyword:#D19AE6;--tk-string:#9CCB86;--tk-number:#DCA648;--tk-comment:#71837F;
+  --tk-function:#63C0B3;--tk-type:#7FB4E8;--tk-property:#E59C8A;--tk-regex:#E8A27F;
+  --tk-operator:#94A6A3;--tk-variable:#7CCCDB;--tk-prompt:#71837F;--tk-out:#94A6A3;
+}
+
+.code::before{content:none;display:none}
+.code-head{display:flex;align-items:center;gap:.6rem;min-height:2.1rem;
+  padding:.3rem .5rem .3rem .9rem;background:var(--sunk);border-bottom:1px solid var(--rule-soft);
+  font-family:var(--mono);font-size:.68rem;letter-spacing:.06em;color:var(--ink-faint)}
+.code-head .lang{text-transform:uppercase;letter-spacing:.1em}
+.code-head .title{color:var(--ink-soft);letter-spacing:0;font-size:.74rem}
+.code-head .extra{color:var(--ink-faint);letter-spacing:0}
+.code pre{margin:0;overflow-x:auto;padding:1rem 1.25rem}
+.code pre code{background:none;border:0;padding:0;font-size:.815rem;line-height:1.68;
+  color:var(--ink);overflow-wrap:normal;white-space:pre}
+.code-group .lw-pane-label{margin:0;padding:.6rem 1.25rem 0}
+html:not(.lw-js) .code-group > .code-head{display:none}
+.code-copy{display:inline-flex;align-items:center;gap:.35rem;margin-left:auto;
+  border:1px solid var(--rule);background:var(--surface);color:var(--ink-soft);border-radius:4px;
+  padding:.2rem .55rem;font:inherit;font-size:.68rem;letter-spacing:.04em;cursor:pointer;
+  user-select:none;white-space:nowrap}
+.code-copy:hover,.code-copy.is-copied{color:var(--accent);border-color:var(--accent)}
+.code-copy.is-failed{color:var(--danger);border-color:var(--danger)}
+.code-copy svg{width:13px;height:13px;flex:none}
+.code-copy .tick{display:none}
+.code-copy.is-copied .sheet{display:none}
+.code-copy.is-copied .tick{display:block}
+.tk-k{color:var(--tk-keyword)}.tk-s{color:var(--tk-string)}.tk-n{color:var(--tk-number)}
+.tk-c{color:var(--tk-comment);font-style:italic}.tk-f{color:var(--tk-function)}
+.tk-t{color:var(--tk-type)}.tk-p{color:var(--tk-property)}.tk-r{color:var(--tk-regex)}
+.tk-o{color:var(--tk-operator)}.tk-v{color:var(--tk-variable)}
+.tk-prompt{color:var(--tk-prompt);user-select:none;-webkit-user-select:none}
+.tk-out{color:var(--tk-out)}
+@media print{.code-copy{display:none}.code pre{overflow:visible;white-space:pre-wrap}
+  .code pre code{white-space:pre-wrap}}
+
+:root{
+  --lw-badge-info:#1F5F99;--lw-badge-info-soft:#E4EDF7;
+  --lw-badge-ok:#2C6E2A;--lw-badge-ok-soft:#E5F1E3;
+  --lw-badge-warn:#9A5B08;--lw-badge-warn-soft:#F7EEDF;
+  --lw-badge-danger:#8C2B2B;--lw-badge-danger-soft:#F8E9E7;}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --lw-badge-info:#7FB4E8;--lw-badge-info-soft:#17263A;
+  --lw-badge-ok:#9CCB86;--lw-badge-ok-soft:#1B2A17;
+  --lw-badge-warn:#DCA648;--lw-badge-warn-soft:#2E2617;
+  --lw-badge-danger:#E08A8A;--lw-badge-danger-soft:#311E1E;}}
+:root[data-theme="dark"]{
+  --lw-badge-info:#7FB4E8;--lw-badge-info-soft:#17263A;
+  --lw-badge-ok:#9CCB86;--lw-badge-ok-soft:#1B2A17;
+  --lw-badge-warn:#DCA648;--lw-badge-warn-soft:#2E2617;
+  --lw-badge-danger:#E08A8A;--lw-badge-danger-soft:#311E1E;}
+
+.lw-kbd{display:inline-block;font-family:var(--mono);font-size:.78em;line-height:1.3;
+  color:var(--ink);background:var(--surface);border:1px solid var(--rule);
+  border-bottom-width:2px;border-radius:4px;padding:.05em .4em;vertical-align:.08em;
+  white-space:nowrap}
+.lw-badge{display:inline-block;font-family:var(--mono);font-size:.7em;font-weight:600;
+  letter-spacing:.04em;line-height:1.4;border:1px solid transparent;border-radius:999px;
+  padding:.05em .55em;vertical-align:.12em;white-space:nowrap}
+@media print{.lw-kbd,.lw-badge{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+.lw-badge-info{color:var(--lw-badge-info);background:var(--lw-badge-info-soft);border-color:color-mix(in srgb,var(--lw-badge-info) 30%,transparent)}
+.lw-badge-ok{color:var(--lw-badge-ok);background:var(--lw-badge-ok-soft);border-color:color-mix(in srgb,var(--lw-badge-ok) 30%,transparent)}
+.lw-badge-warn{color:var(--lw-badge-warn);background:var(--lw-badge-warn-soft);border-color:color-mix(in srgb,var(--lw-badge-warn) 30%,transparent)}
+.lw-badge-danger{color:var(--lw-badge-danger);background:var(--lw-badge-danger-soft);border-color:color-mix(in srgb,var(--lw-badge-danger) 30%,transparent)}
+
+:root{--tg-wall:#cdddea;--tg-in:#ffffff;--tg-out:#e1fec6;--tg-ink:#0f0f0f;--tg-sub:#8a9299;--tg-link:#3390ec;--tg-key:rgba(28,48,66,.36);--tg-toast:rgba(0,0,0,.72)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-toast:rgba(0,0,0,.82)}}
+:root[data-theme="dark"]{--tg-wall:#0e1621;--tg-in:#182533;--tg-out:#2b5278;--tg-ink:#f5f5f5;--tg-sub:#6d7f8f;--tg-link:#6ab3f3;--tg-key:rgba(255,255,255,.12);--tg-toast:rgba(0,0,0,.82)}
+
+.lw-tg{width:390px;max-width:100%;margin:0 0 1.6rem;border:1px solid var(--rule);
+  border-radius:12px;overflow:hidden;box-shadow:var(--shadow);font-family:var(--sans)}
+.lw-tg-head{display:flex;align-items:center;gap:.7rem;padding:.6rem .9rem;
+  background:var(--surface);border-bottom:1px solid var(--rule-soft)}
+.lw-tg-ava{flex:none;width:36px;height:36px;border-radius:50%;background:#5aa6e6;color:#fff;
+  display:grid;place-items:center;font-weight:600}
+.lw-tg-name{font-weight:600;font-size:.95rem;line-height:1.2;color:var(--ink)}
+.lw-tg-sub{font-size:.78rem;line-height:1.3;color:var(--ink-faint)}
+.lw-tg-head .lw-tabs{margin-left:auto}
+.lw-tg .lw-pane-label{margin:0;padding:.3rem .9rem;background:var(--sunk);
+  border-bottom:1px solid var(--rule-soft)}
+.lw-tg-wall{background:var(--tg-wall);padding:1rem .8rem;display:flex;flex-direction:column;
+  gap:.5rem}
+.lw-tg-msg{max-width:82%;padding:.45rem .7rem .3rem;border-radius:12px;color:var(--tg-ink);
+  font-size:.92rem;line-height:1.4;box-shadow:0 1px 1px rgba(0,0,0,.12);overflow-wrap:anywhere}
+.lw-tg-in{align-self:flex-start;background:var(--tg-in);border-bottom-left-radius:4px}
+.lw-tg-out{align-self:flex-end;background:var(--tg-out);border-bottom-right-radius:4px}
+.lw-tg-time{float:right;margin:.35rem 0 0 .6rem;font-size:.7rem;color:var(--tg-sub)}
+.lw-tg-from{font-size:.8rem;font-weight:600;color:var(--tg-link)}
+.lw-tg-cmd,.lw-tg-msg a{color:var(--tg-link)}
+.lw-tg-msg code{background:rgba(0,0,0,.06);border:0}
+.lw-tg-keys{align-self:flex-start;width:82%;display:grid;gap:.25rem;margin-top:-.25rem}
+.lw-tg-row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:.25rem}
+.lw-tg-key{background:var(--tg-key);color:#fff;text-align:center;font-size:.84rem;
+  font-weight:500;line-height:1.3;padding:.45rem .3rem;border-radius:8px;cursor:default;
+  overflow-wrap:anywhere}
+.lw-tg-url::after{content:" \2197";font-size:.75em}
+.lw-tg-press{align-self:center}
+.lw-tg-press span{display:inline-block;background:var(--tg-key);color:#fff;font-size:.75rem;
+  line-height:1.4;padding:.1rem .6rem;border-radius:10px}
+.lw-tg-press span::before{content:"\25B8\00a0"}
+.lw-tg-toast{align-self:center;max-width:82%;background:var(--tg-toast);color:#fff;
+  font-size:.84rem;line-height:1.4;text-align:center;padding:.5rem .9rem;border-radius:10px;
+  box-shadow:0 4px 12px rgba(0,0,0,.2)}
+.lw-tg-frame{margin:0 0 1.6rem}
+.lw-tg-frame .lw-device-phone{width:410px;max-width:100%;padding:10px;border-radius:44px;
+  background:#111;box-shadow:var(--shadow)}
+.lw-tg-frame .lw-device-screen{position:relative;display:flex;flex-direction:column;
+  min-height:640px;padding-top:34px;border-radius:34px;overflow:hidden;
+  background:var(--surface)}
+.lw-tg-frame .lw-device-screen::before{content:"";position:absolute;top:9px;left:50%;
+  transform:translateX(-50%);width:90px;height:22px;border-radius:12px;background:#111}
+.lw-tg-frame .lw-tg{flex:1;display:flex;flex-direction:column;width:100%;margin:0;border:0;
+  border-radius:0;box-shadow:none}
+.lw-tg-frame .lw-tg-wall{flex:1}
+.lw-tg-frame .lw-pane{flex:1;display:flex;flex-direction:column}
+
+
+.dv-block{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;--dv-head-sub:#8a9299;
+  --dv-head-link:#3390ec;--dv-head-rule:#e6edeb;margin:0 0 1.6rem}
+.dv-head{display:flex;align-items:center;gap:1rem;margin:0 0 .9rem;
+  padding:.35rem .5rem .35rem .9rem;background:var(--sunk);border:1px solid var(--rule-soft);
+  border-radius:6px}
+.dv-cap{flex:1;font-size:.8rem;color:var(--ink-soft)}
+.dv-row{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-end}
+.dv-frame{margin:0;min-width:0;max-width:100%}
+.dv-frame figcaption{font-family:var(--mono);font-size:.7rem;color:var(--ink-faint);
+  margin-top:.5rem;text-align:center}
+.dv-frame-desktop{flex:1 1 360px}
+.dv-shell{max-width:100%;background:var(--dv-bezel);box-shadow:0 0 0 1px var(--rule),var(--shadow)}
+.dv-phone{width:234px;padding:10px;border-radius:38px}
+.dv-tablet{width:364px;padding:12px;border-radius:24px}
+.dv-screen{position:relative;overflow:hidden;border-radius:29px;background:var(--surface)}
+.dv-tablet .dv-screen{border-radius:14px}
+.dv-status{height:24px;display:flex;align-items:center;justify-content:center;
+  background:var(--surface)}
+.dv-miniapp .dv-status{background:var(--dv-head-bg)}
+.dv-island{width:74px;height:20px;border-radius:12px;background:var(--dv-bezel)}
+.dv-mini-head{height:32px;padding:0 12px;display:flex;align-items:center;gap:.5rem;
+  background:var(--dv-head-bg);color:var(--dv-head-ink);font-family:var(--sans);
+  font-size:.72rem;line-height:1;border-bottom:1px solid var(--dv-head-rule);user-select:none;
+  pointer-events:none}
+.dv-mini-x,.dv-mini-m{flex:0 0 3rem;display:flex;align-items:center}
+.dv-mini-x{color:var(--dv-head-link)}
+.dv-mini-m{justify-content:flex-end;gap:3px}
+.dv-mini-m i{width:4px;height:4px;border-radius:50%;background:var(--dv-head-sub)}
+.dv-mini-t{flex:1;min-width:0;text-align:center;font-weight:600;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.dv-browser{border:1px solid var(--rule);border-radius:8px;overflow:hidden;
+  box-shadow:var(--shadow);background:var(--surface)}
+.dv-bar{display:flex;align-items:center;gap:.4rem;padding:.45rem .7rem;background:var(--sunk);
+  border-bottom:1px solid var(--rule-soft)}
+.dv-bar i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--rule)}
+.dv-url{flex:1;min-width:0;min-height:1.4em;margin-left:.6rem;padding:.15rem .5rem;
+  background:var(--surface);border:1px solid var(--rule-soft);border-radius:4px;
+  font-family:var(--mono);font-size:.68rem;color:var(--ink-faint);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;user-select:none}
+.dv-viewport{position:relative;width:100%;overflow:auto;background:#fff}
+.dv-viewport iframe{display:block;border:0;background:#fff;pointer-events:none}
+.dv-viewport.is-fit{overflow:hidden}
+.dv-viewport.is-fit iframe{position:absolute;top:0;left:0;transform-origin:0 0}
+.dv-media{overflow-y:auto;overflow-x:hidden}
+.dv-media img{display:block;width:100%;height:auto}
+.dv-media video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+.dv-missing{display:flex;align-items:center;justify-content:center;padding:.5rem;
+  background:var(--sunk)}
+.dv-missing .missing-asset{margin:0}
+@media print{.dv-viewport{overflow:hidden}}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .dv-block{--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;--dv-head-rule:#0e1621}}
+:root[data-theme="dark"] .dv-block{--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;--dv-head-rule:#0e1621}
+
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Contents">
+    <div class="rail-head">
+      <div class="wordmark"><span>spec</span></div>
+      <div class="rail-sub kind-spec">SPECIFICATION</div>
+    </div>
+    <div class="toc"><ol><li><a href="#1-coloured-code"><span class="n">1</span>Coloured code</a></li><li><a href="#2-code-groups"><span class="n">2</span>Code groups</a></li><li><a href="#3-chat"><span class="n">3</span>Chat</a></li><li><a href="#4-devices"><span class="n">4</span>Devices</a></li><li><a href="#5-inline-marks"><span class="n">5</span>Inline marks</a></li></ol></div>
+  </nav>
+  <main>
+    <header class="doc-head">
+      <h1 class="doc-title">Every block kind and mark of the dialect</h1>
+      <ul class="meta">
+        <li class="chip">2026-01-03</li>
+        
+        <li class="chip">draft</li>
+        
+      </ul>
+      <p class="standfirst">The page holds a coloured block per lexer family, a code group, a chat and device frames.</p>
+    </header>
+    <article>
+<h2 id="1-coloured-code" class="h2"><span class="eyebrow">1. </span>Coloured code</h2>
+<div class="code" data-lang="ts"><div class="code-head"><span class="lang">ts</span></div><pre><code class="language-ts"><span class="tk-c">// A comment, a keyword, a string and a number.</span>
+<span class="tk-k">export</span> <span class="tk-k">async</span> <span class="tk-k">function</span> <span class="tk-f">load</span>(<span class="tk-p">id</span><span class="tk-o">:</span> <span class="tk-t">string</span>): <span class="tk-t">Promise</span><span class="tk-o">&lt;</span><span class="tk-t">Row</span><span class="tk-o">&gt;</span> {
+  <span class="tk-k">const</span> rows <span class="tk-o">=</span> <span class="tk-k">await</span> db.<span class="tk-f">query</span>(<span class="tk-s">`select * from t where id = </span><span class="tk-o">${</span>id<span class="tk-o">}</span><span class="tk-s">`</span>, [<span class="tk-n">42</span>]);
+  <span class="tk-k">return</span> rows[<span class="tk-n">0</span>] <span class="tk-k">as</span> <span class="tk-t">Row</span>;
+}</code></pre></div>
+<div class="code" data-lang="python"><div class="code-head"><span class="lang">python</span></div><pre><code class="language-python"><span class="tk-k">def</span> <span class="tk-f">renew_lease</span>(conn, name: <span class="tk-t">str</span>) <span class="tk-o">-&gt;</span> <span class="tk-t">bool</span>:
+    <span class="tk-s">"""Renews the lease and says if it held."""</span>
+    <span class="tk-k">return</span> conn.<span class="tk-f">execute</span>(<span class="tk-s">"update lease set at = now() where name = %s"</span>, (name,)) <span class="tk-o">==</span> <span class="tk-n">1</span>  <span class="tk-c"># one row</span></code></pre></div>
+<div class="code" data-lang="bash"><div class="code-head"><span class="lang">bash</span></div><pre><code class="language-bash"><span class="tk-c">#!/usr/bin/env bash</span>
+<span class="tk-f">set</span> <span class="tk-p">-euo</span> pipefail
+<span class="tk-k">for</span> <span class="tk-f">file</span> in <span class="tk-s">"</span><span class="tk-v">$HOME</span><span class="tk-s">"</span>/*.md<span class="tk-o">;</span> <span class="tk-k">do</span> <span class="tk-f">echo</span> <span class="tk-s">"</span><span class="tk-v">${file}</span><span class="tk-s">"</span> <span class="tk-o">|</span> <span class="tk-f">wc</span> <span class="tk-p">-l</span><span class="tk-o">;</span> <span class="tk-k">done</span></code></pre></div>
+<div class="code" data-lang="console"><div class="code-head"><span class="lang">console</span></div><pre><code class="language-console"><span class="tk-prompt">$ </span><span class="tk-f">python3</span> ah spec render a.md <span class="tk-p">--strict</span>
+<span class="tk-out">wrote docs/specs/dist/a.html (3 sections)</span>
+<span class="tk-prompt">$ </span><span class="tk-f">ls</span> <span class="tk-p">-la</span> \
+  /tmp
+<span class="tk-prompt"># </span><span class="tk-f">whoami</span>
+<span class="tk-out">root</span></code></pre></div>
+<div class="code" data-lang="json"><div class="code-head"><span class="lang">json</span></div><pre><code class="language-json">{<span class="tk-p">"name"</span>: <span class="tk-s">"harness"</span>, <span class="tk-p">"version"</span>: <span class="tk-n">3</span>, <span class="tk-p">"private"</span>: <span class="tk-k">true</span>, <span class="tk-p">"tags"</span>: <span class="tk-k">null</span>}</code></pre></div>
+<div class="code" data-lang="toml"><div class="code-head"><span class="lang">toml</span></div><pre><code class="language-toml"><span class="tk-c"># The spec folders.</span>
+[<span class="tk-t">specs</span>]
+<span class="tk-p">dirs</span> <span class="tk-o">=</span> [<span class="tk-s">"docs/specs"</span>]
+<span class="tk-p">retries</span> <span class="tk-o">=</span> <span class="tk-n">2</span></code></pre></div>
+<div class="code" data-lang="yaml"><div class="code-head"><span class="lang">yaml</span></div><pre><code class="language-yaml"><span class="tk-c"># One step.</span>
+<span class="tk-p">steps</span><span class="tk-o">:</span>
+  <span class="tk-o">- </span><span class="tk-p">name</span><span class="tk-o">:</span> test
+    <span class="tk-p">run</span><span class="tk-o">:</span> pnpm test
+    <span class="tk-p">timeout</span><span class="tk-o">:</span> <span class="tk-n">30</span></code></pre></div>
+<div class="code" data-lang="hcl"><div class="code-head"><span class="lang">hcl</span></div><pre><code class="language-hcl"><span class="tk-k">resource</span> <span class="tk-s">"aws_instance"</span> <span class="tk-s">"web"</span> {
+  <span class="tk-p">ami</span>   <span class="tk-o">=</span> <span class="tk-s">"ami-123"</span>
+  <span class="tk-p">count</span> <span class="tk-o">=</span> <span class="tk-n">2</span> <span class="tk-c"># two nodes</span>
+}</code></pre></div>
+<div class="code" data-lang="sql"><div class="code-head"><span class="lang">sql</span></div><pre><code class="language-sql"><span class="tk-c">-- One row per lease.</span>
+<span class="tk-k">SELECT</span> name, <span class="tk-f">count</span>(<span class="tk-o">*</span>) <span class="tk-k">FROM</span> lease <span class="tk-k">WHERE</span> at <span class="tk-o">&gt;</span> <span class="tk-f">now</span>() <span class="tk-o">-</span> <span class="tk-t">interval</span> <span class="tk-s">'1 hour'</span> <span class="tk-k">GROUP</span> <span class="tk-k">BY</span> name;</code></pre></div>
+<div class="code" data-lang="css"><div class="code-head"><span class="lang">css</span></div><pre><code class="language-css"><span class="tk-c">/* The card. */</span>
+<span class="tk-t">.card</span><span class="tk-f">:hover</span> { <span class="tk-p">color</span>: <span class="tk-n">#15605a</span>; <span class="tk-p">margin</span>: <span class="tk-n">0</span> <span class="tk-n">2px</span>; }</code></pre></div>
+<div class="code" data-lang="html"><div class="code-head"><span class="lang">html</span></div><pre><code class="language-html"><span class="tk-c">&lt;!-- A link. --&gt;</span>
+<span class="tk-o">&lt;</span><span class="tk-k">a</span> <span class="tk-p">href</span><span class="tk-o">=</span><span class="tk-s">"/board"</span> <span class="tk-p">class</span><span class="tk-o">=</span><span class="tk-s">"lw"</span><span class="tk-o">&gt;</span>Board<span class="tk-o">&lt;/</span><span class="tk-k">a</span><span class="tk-o">&gt;</span>
+<span class="tk-o">&lt;</span><span class="tk-k">script</span><span class="tk-o">&gt;</span><span class="tk-k">const</span> n <span class="tk-o">=</span> <span class="tk-n">1</span>;<span class="tk-o">&lt;/</span><span class="tk-k">script</span><span class="tk-o">&gt;</span></code></pre></div>
+<div class="code" data-lang="diff"><div class="code-head"><span class="lang">diff</span></div><pre><code class="language-diff"><span class="tk-k">--- a/one.txt</span>
+<span class="tk-k">+++ b/one.txt</span>
+<span class="tk-t">@@ -1,2 +1,2 @@</span>
+<span class="tk-r">-old line</span>
+<span class="tk-s">+new line</span>
+ same line</code></pre></div>
+<div class="code" data-lang="env"><div class="code-head"><span class="lang">env</span></div><pre><code class="language-env"><span class="tk-c"># The port.</span>
+<span class="tk-p">PORT</span><span class="tk-o">=</span><span class="tk-n">8080</span>
+<span class="tk-p">NAME</span><span class="tk-o">=</span><span class="tk-s">"app"</span></code></pre></div>
+<div class="code" data-lang="caddyfile"><div class="code-head"><span class="lang">caddyfile</span></div><pre><code class="language-caddyfile">example.com {
+  reverse_proxy app:3000
+}</code></pre></div>
+<div class="code" data-lang="ts"><div class="code-head"><span class="title">modules/queue/ts/src/index.mts</span></div><pre><code class="language-ts"><span class="tk-k">export</span> <span class="tk-k">const</span> queue <span class="tk-o">=</span> <span class="tk-f">createQueue</span>({ <span class="tk-p">name</span><span class="tk-o">:</span> <span class="tk-s">"jobs"</span> });</code></pre></div>
+<h2 id="2-code-groups" class="h2"><span class="eyebrow">2. </span>Code groups</h2>
+<div class="code code-group" data-lang="ts" data-lw-group="label" data-blocks="2"><div class="code-head"><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="TypeScript" aria-selected="true">TypeScript</button><button type="button" class="lw-tab" role="tab" data-lw-tab="Python" aria-selected="false">Python</button></div></div><div class="lw-pane" data-lw-pane="TypeScript"><span class="lw-pane-label">TypeScript</span><pre><code class="language-ts"><span class="tk-k">const</span> client <span class="tk-o">=</span> <span class="tk-f">connect</span>(<span class="tk-s">"db"</span>);</code></pre></div><div class="lw-pane" data-lw-pane="Python"><span class="lw-pane-label">Python</span><pre><code class="language-python">client <span class="tk-o">=</span> <span class="tk-f">connect</span>(<span class="tk-s">"db"</span>)</code></pre></div></div>
+<p>The second group switches with the first one.</p>
+<div class="code code-group" data-lang="ts" data-lw-group="label" data-blocks="2"><div class="code-head"><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="TypeScript" aria-selected="true">TypeScript</button><button type="button" class="lw-tab" role="tab" data-lw-tab="Python" aria-selected="false">Python</button></div></div><div class="lw-pane" data-lw-pane="TypeScript"><span class="lw-pane-label">TypeScript</span><pre><code class="language-ts"><span class="tk-k">await</span> client.<span class="tk-f">close</span>();</code></pre></div><div class="lw-pane" data-lw-pane="Python"><span class="lw-pane-label">Python</span><pre><code class="language-python">client.<span class="tk-f">close</span>()</code></pre></div></div>
+<p>A label block alone shows its label as the title.</p>
+<div class="code" data-lang="sh"><div class="code-head"><span class="title">Shell</span></div><pre><code class="language-sh"><span class="tk-f">echo</span> <span class="tk-s">"a label block alone"</span></code></pre></div>
+<h2 id="3-chat" class="h2"><span class="eyebrow">3. </span>Chat</h2>
+<figure class="lw-tg" data-lw-group="locale"><div class="lw-tg-head"><div class="lw-tg-ava" aria-hidden="true">S</div><div><div class="lw-tg-name">Status Bot</div><div class="lw-tg-sub">bot</div></div><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="en" aria-selected="true">EN</button><button type="button" class="lw-tab" role="tab" data-lw-tab="ru" aria-selected="false">RU</button></div></div><div class="lw-pane" data-lw-pane="en"><span class="lw-pane-label">EN</span><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out"><span class="lw-tg-cmd">/alerts</span> level critical<span class="lw-tg-time">12:04</span></div><div class="lw-tg-msg lw-tg-in">This chat now gets <strong>critical</strong> events only. Press <kbd class="lw-kbd">Ctrl+C</kbd> to copy.<br>Quiet hours stay off.<span class="lw-tg-time">12:04</span></div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Level: warning</span><span class="lw-tg-key">Level: info</span></div><div class="lw-tg-row"><span class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Open the board</span></div></div><div class="lw-tg-press"><span>Level: info</span></div><div class="lw-tg-toast">Level set to info.</div><div class="lw-tg-msg lw-tg-in">This chat now gets <strong>info</strong> events and above.<span class="lw-tg-time">edited 12:04</span></div></div></div><div class="lw-pane" data-lw-pane="ru"><span class="lw-pane-label">RU</span><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out"><span class="lw-tg-cmd">/alerts</span> level critical<span class="lw-tg-time">12:04</span></div><div class="lw-tg-msg lw-tg-in">Этот чат теперь получает только события <strong>critical</strong>. Нажмите <kbd class="lw-kbd">Ctrl+C</kbd>.<br>Тихие часы выключены.<span class="lw-tg-time">12:04</span></div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Уровень: warning</span><span class="lw-tg-key">Уровень: info</span></div><div class="lw-tg-row"><span class="lw-tg-key lw-tg-url" title="https://status.example.com/board">Открыть доску</span></div></div><div class="lw-tg-press"><span>Уровень: info</span></div><div class="lw-tg-toast">Уровень: info.</div><div class="lw-tg-msg lw-tg-in">Этот чат теперь получает события <strong>info</strong> и выше.<span class="lw-tg-time">edited 12:04</span></div></div></div></figure>
+<div class="lw-tg-frame"><div class="lw-device-phone"><div class="lw-device-screen"><figure class="lw-tg"><div class="lw-tg-head"><div class="lw-tg-ava" aria-hidden="true">N</div><div><div class="lw-tg-name">Night shift</div><div class="lw-tg-sub">group with Status Bot</div></div></div><div class="lw-tg-wall"><div class="lw-tg-msg lw-tg-out">Who is on call?</div><div class="lw-tg-msg lw-tg-in"><div class="lw-tg-from">Status Bot</div>Ana is on call until 08:00.</div><div class="lw-tg-keys"><div class="lw-tg-row"><span class="lw-tg-key">Page Ana</span></div></div></div></figure></div></div></div>
+<h2 id="4-devices" class="h2"><span class="eyebrow">4. </span>Devices</h2>
+<div class="dv-block" data-lw-group="locale"><div class="dv-head lw-head"><span class="dv-cap">The board at every width, with a <span class="lw-badge lw-badge-warn">beta</span> mark</span><div class="lw-tabs" role="tablist"><button type="button" class="lw-tab" role="tab" data-lw-tab="en" aria-selected="true">EN</button><button type="button" class="lw-tab" role="tab" data-lw-tab="ru" aria-selected="false">RU</button></div></div><div class="lw-pane" data-lw-pane="en"><span class="lw-pane-label">EN</span><div class="dv-row"><figure class="dv-frame dv-frame-phone"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-fit" data-w="390" data-h="844" style="aspect-ratio:390/844"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="phone: assets/blocks/board.en.html" style="width:390px;height:844px"></iframe></div></div></div><figcaption>phone 390 x 844</figcaption></figure><figure class="dv-frame dv-frame-tablet"><div class="dv-shell dv-tablet"><div class="dv-screen"><div class="dv-viewport dv-fit" data-w="820" data-h="1180" style="aspect-ratio:820/1180"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="tablet: assets/blocks/board.en.html" style="width:820px;height:1180px"></iframe></div></div></div><figcaption>tablet 820 x 1180</figcaption></figure><figure class="dv-frame dv-frame-desktop"><div class="dv-browser"><div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">status.example.com/board</span></div><div class="dv-viewport dv-fit" data-w="1440" data-h="900" style="aspect-ratio:1440/900"><iframe src="../assets/blocks/board.en.html#probes" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="desktop: assets/blocks/board.en.html#probes" style="width:1440px;height:900px"></iframe></div></div><figcaption>desktop 1440 x 900</figcaption></figure><figure class="dv-frame dv-frame-miniapp"><div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-mini-head"><span class="dv-mini-x">Close</span><span class="dv-mini-t">Status Bot</span><span class="dv-mini-m"><i></i><i></i><i></i></span></div><div class="dv-viewport dv-fit" data-w="390" data-h="788" style="aspect-ratio:390/788"><iframe src="../assets/blocks/board.en.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="miniapp: assets/blocks/board.en.html" style="width:390px;height:788px"></iframe></div></div></div><figcaption>miniapp 390 x 788</figcaption></figure></div></div><div class="lw-pane" data-lw-pane="ru"><span class="lw-pane-label">RU</span><div class="dv-row"><figure class="dv-frame dv-frame-phone"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-fit" data-w="390" data-h="844" style="aspect-ratio:390/844"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="phone: assets/blocks/board.ru.html" style="width:390px;height:844px"></iframe></div></div></div><figcaption>phone 390 x 844</figcaption></figure><figure class="dv-frame dv-frame-tablet"><div class="dv-shell dv-tablet"><div class="dv-screen"><div class="dv-viewport dv-fit" data-w="820" data-h="1180" style="aspect-ratio:820/1180"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="tablet: assets/blocks/board.ru.html" style="width:820px;height:1180px"></iframe></div></div></div><figcaption>tablet 820 x 1180</figcaption></figure><figure class="dv-frame dv-frame-desktop"><div class="dv-browser"><div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">status.example.com/board</span></div><div class="dv-viewport dv-fit" data-w="1440" data-h="900" style="aspect-ratio:1440/900"><iframe src="../assets/blocks/board.ru.html#probes" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="desktop: assets/blocks/board.ru.html#probes" style="width:1440px;height:900px"></iframe></div></div><figcaption>desktop 1440 x 900</figcaption></figure><figure class="dv-frame dv-frame-miniapp"><div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-mini-head"><span class="dv-mini-x">Close</span><span class="dv-mini-t">Status Bot</span><span class="dv-mini-m"><i></i><i></i><i></i></span></div><div class="dv-viewport dv-fit" data-w="390" data-h="788" style="aspect-ratio:390/788"><iframe src="../assets/blocks/board.ru.html" sandbox="allow-scripts" loading="lazy" tabindex="-1" title="miniapp: assets/blocks/board.ru.html" style="width:390px;height:788px"></iframe></div></div></div><figcaption>miniapp 390 x 788</figcaption></figure></div></div></div>
+<div class="dv-block"><div class="dv-row"><figure class="dv-frame dv-frame-phone"><div class="dv-shell dv-phone"><div class="dv-screen"><div class="dv-status"><i class="dv-island"></i></div><div class="dv-viewport dv-media" style="aspect-ratio:390/844"><img src="../assets/blocks/screen.png" alt="phone: assets/blocks/screen.png" loading="lazy"></div></div></div><figcaption>phone 390 x 844</figcaption></figure></div></div>
+<h2 id="5-inline-marks" class="h2"><span class="eyebrow">5. </span>Inline marks</h2>
+<p>Press <kbd class="lw-kbd">Ctrl+C</kbd> to copy. The parser is <span class="lw-badge lw-badge-info">new</span>, the chat is <span class="lw-badge lw-badge-ok">stable</span>, the frame is <span class="lw-badge lw-badge-warn">beta</span> and the old flag is <span class="lw-badge lw-badge-danger">gone</span>.</p>
+<p>A mark in a code span stays text: <code>:kbd[Esc]</code>.</p>
+    </article>
+    <footer>
+      <span>docs/specs/blocks.md</span>
+      <span>Generated by ah spec render</span>
+    </footer>
+  </main>
+</div>
+<script>
+(function(){
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  if (!links.length) return;
+  var toc = document.querySelector('.toc');
+  var heads = links
+    .map(function(a){ return document.getElementById(a.getAttribute('href').slice(1)); })
+    .filter(Boolean);
+  if (heads.length !== links.length) return;
+  var current = -1, queued = false;
+
+  function sync(){
+    queued = false;
+    var idx = 0;
+    for (var i = 0; i < heads.length; i++) {
+      if (heads[i].getBoundingClientRect().top <= 120) idx = i;
+    }
+    // Bottom of the document: the last section is current even if its
+    // heading never reaches the 120px line on a short final section.
+    if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 2) {
+      idx = heads.length - 1;
+    }
+    if (idx === current) return;
+    if (current >= 0) links[current].classList.remove('active');
+    current = idx;
+    links[idx].classList.add('active');
+    var r = links[idx].getBoundingClientRect(), t = toc.getBoundingClientRect();
+    if (r.top < t.top || r.bottom > t.bottom) links[idx].scrollIntoView({block:'nearest'});
+  }
+
+  function request(){ if (!queued) { queued = true; requestAnimationFrame(sync); } }
+
+  addEventListener('scroll', request, {passive:true});
+  addEventListener('resize', request, {passive:true});
+  addEventListener('hashchange', request);
+  sync();
+})();
+(function(){
+  var heads = document.querySelectorAll('article h2, article h3, article h4');
+  if (!heads.length) return;
+  var icon =
+    '<svg class="sheet" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/>' +
+      '<path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>' +
+    '</svg>' +
+    '<svg class="tick" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 8.5l3.2 3L13 4.5"/>' +
+    '</svg>';
+
+  Array.prototype.forEach.call(heads, function(h){
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'copy';
+    b.title = 'Copy heading';
+    b.setAttribute('aria-label', 'Copy heading');
+    b.innerHTML = icon;
+    b.addEventListener('click', function(){
+      // The heading's text is already the source line, `4. The section title`, and the button
+      // adds none of its own.
+      var text = h.textContent.replace(/\s+/g, ' ').trim();
+      var write = navigator.clipboard
+        ? navigator.clipboard.writeText(text)
+        : Promise.reject(new Error('no clipboard API on this origin'));
+      write.then(function(){
+        b.classList.remove('is-failed');
+        b.classList.add('is-copied');
+        b.title = 'Copied';
+        setTimeout(function(){ b.classList.remove('is-copied'); b.title = 'Copy heading'; }, 1400);
+      }, function(err){
+        b.classList.add('is-failed');
+        b.title = 'Copy failed: ' + err.message;
+      });
+    });
+    h.appendChild(b);
+  });
+})();
+(function(){
+  var imgs = Array.prototype.slice.call(document.querySelectorAll('article img'));
+  if (!imgs.length) return;
+  var box = document.createElement('div');
+  box.className = 'gallery';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.innerHTML =
+    '<div class="stage"></div>' +
+    '<div class="bar"><span class="alt"></span><span class="count"></span></div>' +
+    '<button type="button" class="close" aria-label="Close">&#x2715;</button>' +
+    '<button type="button" class="prev" aria-label="Previous">&#x2039;</button>' +
+    '<button type="button" class="next" aria-label="Next">&#x203A;</button>';
+  document.body.appendChild(box);
+  // Made through the DOM so the page's markup counts only the document's own images.
+  var stage = box.querySelector('.stage'), big = stage.appendChild(document.createElement('img'));
+  var alt = box.querySelector('.alt'), count = box.querySelector('.count');
+  var at = 0;
+
+  function show(i){
+    at = (i + imgs.length) % imgs.length;
+    box.classList.remove('is-zoomed');
+    big.src = imgs[at].currentSrc || imgs[at].src;
+    big.alt = imgs[at].alt;
+    alt.textContent = imgs[at].alt;
+    alt.title = imgs[at].alt;
+    count.textContent = (at + 1) + ' / ' + imgs.length;
+  }
+  function open(i){ show(i); box.classList.add('is-open'); document.body.style.overflow = 'hidden'; }
+  function close(){ box.classList.remove('is-open'); document.body.style.overflow = ''; }
+
+  imgs.forEach(function(img, i){ img.addEventListener('click', function(){ open(i); }); });
+  big.addEventListener('click', function(e){
+    e.stopPropagation();
+    // Measure the fitted picture before the toggle: after it the box is already actual size.
+    var r = big.getBoundingClientRect();
+    var fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+    var zoomed = box.classList.toggle('is-zoomed');
+    if (zoomed) {
+      // Keep the clicked point at the centre of the stage once the picture is at actual size.
+      // The stage's padding offsets the picture, so read where it actually sits.
+      var z = big.getBoundingClientRect(), s = stage.getBoundingClientRect();
+      stage.scrollLeft += z.left - s.left + fx * z.width - stage.clientWidth / 2;
+      stage.scrollTop += z.top - s.top + fy * z.height - stage.clientHeight / 2;
+    }
+  });
+  stage.addEventListener('click', function(e){ if (e.target === stage) close(); });
+  box.querySelector('.close').addEventListener('click', close);
+  box.querySelector('.prev').addEventListener('click', function(){ show(at - 1); });
+  box.querySelector('.next').addEventListener('click', function(){ show(at + 1); });
+  addEventListener('keydown', function(e){
+    if (!box.classList.contains('is-open')) return;
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') show(at - 1);
+    else if (e.key === 'ArrowRight') show(at + 1);
+  });
+})();
+</script>
+<script>
+
+(function(){
+  document.documentElement.classList.add('lw-js');
+  function boxes(group){ return document.querySelectorAll('[data-lw-group="' + group + '"]'); }
+  function select(box, name){
+    var own = box.querySelectorAll(':scope > .lw-head .lw-tab, :scope .lw-tabs .lw-tab');
+    var has = false;
+    own.forEach(function(t){ if (t.closest('[data-lw-group]') === box && t.dataset.lwTab === name) has = true; });
+    if (!has) return;
+    own.forEach(function(t){
+      if (t.closest('[data-lw-group]') === box) t.setAttribute('aria-selected', String(t.dataset.lwTab === name));
+    });
+    box.querySelectorAll('[data-lw-pane]').forEach(function(p){
+      if (p.closest('[data-lw-group]') === box) p.hidden = p.dataset.lwPane !== name;
+    });
+  }
+  document.querySelectorAll('[data-lw-group]').forEach(function(box){
+    var first = box.querySelector('.lw-tab');
+    if (first) select(box, first.dataset.lwTab);
+    box.querySelectorAll('.lw-tab').forEach(function(t){
+      if (t.closest('[data-lw-group]') !== box) return;
+      t.addEventListener('click', function(){
+        boxes(box.dataset.lwGroup).forEach(function(other){ select(other, t.dataset.lwTab); });
+      });
+    });
+  });
+})();
+
+
+(function(){
+  var SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true" ';
+  var SHEET = SVG + 'class="sheet" stroke-width="1.5">' +
+    '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/>' +
+    '<path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>';
+  var TICK = SVG + 'class="tick" stroke-width="1.8" stroke-linecap="round">' +
+    '<path d="M3 8.5l3.2 3L13 4.5"/></svg>';
+  function visibleCode(box){
+    var codes = box.querySelectorAll('pre > code');
+    for (var i = 0; i < codes.length; i++) {
+      var pane = codes[i].closest('[data-lw-pane]');
+      if (!pane || !pane.hidden) return codes[i];
+    }
+    return null;
+  }
+  function commands(text){
+    var out = [], open = null;
+    text.split('\n').forEach(function(line){
+      if (open !== null) {
+        open.push(line);
+        if (!/\\$/.test(line)) { out.push(open.join('\n')); open = null; }
+        return;
+      }
+      if (line.slice(0, 2) !== '$ ' && line.slice(0, 2) !== '# ') return;
+      var command = line.slice(2);
+      if (/\\$/.test(command)) open = [command]; else out.push(command);
+    });
+    if (open !== null) out.push(open.join('\n'));
+    return out;
+  }
+  function show(b, label, state, title){
+    b.querySelector('.label').textContent = label;
+    b.classList.remove('is-copied', 'is-failed');
+    if (state) b.classList.add(state);
+    b.title = title;
+  }
+  document.querySelectorAll('.code > .code-head').forEach(function(head){
+    var box = head.parentElement;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'code-copy';
+    b.title = 'Copy the code';
+    b.innerHTML = SHEET + TICK + '<span class="label">Copy</span>';
+    b.addEventListener('click', function(){
+      var code = visibleCode(box);
+      if (!code) return;
+      var text = code.textContent, done = 'Copied';
+      if (code.classList.contains('language-console')) {
+        var list = commands(text);
+        text = list.join('\n');
+        done = 'Copied ' + list.length + (list.length === 1 ? ' command' : ' commands');
+      }
+      var write = navigator.clipboard
+        ? navigator.clipboard.writeText(text)
+        : Promise.reject(new Error('no clipboard API on this origin'));
+      write.then(function(){
+        show(b, done, 'is-copied', 'Copy the code');
+        setTimeout(function(){ show(b, 'Copy', '', 'Copy the code'); }, 1400);
+      }, function(err){
+        var reason = err && err.message ? err.message : String(err);
+        show(b, 'Copy failed', 'is-failed', 'Copy failed: ' + reason);
+      });
+    });
+    head.appendChild(b);
+  });
+})();
+
+
+(function(){
+  function fit(v){
+    var f = v.querySelector('iframe');
+    if (!f) return;
+    v.classList.add('is-fit');
+    var w = +v.dataset.w, h = +v.dataset.h, s = v.clientWidth / w;
+    if (!s) return;
+    v.style.height = (h * s) + 'px';
+    f.style.transform = 'scale(' + s + ')';
+  }
+  var views = document.querySelectorAll('.dv-fit');
+  if (window.ResizeObserver) {
+    var watch = new ResizeObserver(function(rows){ rows.forEach(function(r){ fit(r.target); }); });
+    views.forEach(function(v){ watch.observe(v); });
+  } else {
+    var all = function(){ views.forEach(fit); };
+    addEventListener('resize', all);
+    all();
+  }
+})();
+
+</script>
+</body>
+</html>

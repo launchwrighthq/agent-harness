@@ -1,8 +1,8 @@
 # agent-harness
 
 agent-harness installs agent skills, hooks, rules and git hooks into a git repository. Claude Code
-and Codex read them. Every script runs on Python 3.11 or newer with the standard library only. No
-script needs Node.
+and Codex read them. Every script runs on Python 3.11 or newer with the standard library and the vendored wheels of
+`vendor/`. No script needs Node or a pip install.
 
 ## Install
 
@@ -39,7 +39,7 @@ never rewrites an existing file.
 | Section | Holds | Details |
 |---|---|---|
 | `[harness]` | The base branch, the gate, test, land and env commands, guarded files, workspace rules, prompt directives, resource caps, extra banned words, the comment budget. | [docs/hooks.md](docs/hooks.md) |
-| `[specs]` | The spec folders, the archive folder, the page folder and the audit store. | [docs/spec.md](docs/spec.md) |
+| `[specs]` | The spec folders, the archive folder, the page folder, the audit store and the folder of renderer extensions. | [docs/spec.md](docs/spec.md) |
 | `[env]` | The master env file, the other env files, the declarations, the layout check and the secret store. | [docs/env.md](docs/env.md) |
 | `[deploy]` | The CI workflows and jobs, the environments, the phases and the serving targets. | [docs/deploy.md](docs/deploy.md) |
 | `[branches]` | The remote base, the protected refs, the worktree folder, the rebuildable folder names and the age gates of `ah branch-audit`. `[branches.autoApply]` turns the worktree sweep on. | [docs/work.md](docs/work.md) |
@@ -70,7 +70,7 @@ Run each command as `python3 .claude/agent-harness/bin/ah <command>` in a projec
 | `ah lint <path ...>` | Finds banned words, banned fillers and em dashes in Markdown, code comments and Python docstrings. `--changed` adds the spec references in comments, on the lines new since the base branch. `--refs <path>` lists the spec references of every line. | [docs/install.md](docs/install.md) |
 | `ah comments [path ...]` | Checks the comment budget: the longest comment block and the comment share of each source file. Exits 1 on a finding. | [docs/hooks.md](docs/hooks.md) |
 | `ah config get <key>` | Prints one config value. | this file |
-| `ah spec render\|audit\|codex\|goal\|restate\|repoint` | Renders a spec page and runs the audit store, the Codex review, the goal and the reconcile steps. | [docs/spec.md](docs/spec.md) |
+| `ah spec render\|compat\|audit\|codex\|goal\|restate\|repoint` | Renders a spec page, compares each spec under the v0.8.4 parser and the current renderer, and runs the audit store, the Codex review, the goal and the reconcile steps. | [docs/spec.md](docs/spec.md) |
 | `ah env <subcommand>` | Reads and changes `.env*` files. It shows no value unless `get --reveal` is passed. | [docs/env.md](docs/env.md) |
 | `ah deploy-status` | Prints the verdict of the last deploy, its phases and what each target serves. It only reads. | [docs/deploy.md](docs/deploy.md) |
 | `ah work-status [--repo]` | Reports the work in progress from transcripts, git and saved audits. `--repo` reads git and the store alone. | [docs/work.md](docs/work.md) |
@@ -86,10 +86,41 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 |---|---|
 | `bin/ah` | The launcher. It puts `src/` on the import path. |
 | `src/agent_harness/` | The engine: `cli.py`, `config.py` and one package per area. |
+| `vendor/<name>/<version>/` | The vendored wheels and their `SHA256SUMS`. `bin/ah` puts each wheel on the import path. |
 | `harness.toml` | The manifest of the hooks, rules, skills, git hooks and tools. |
 | `hooks/`, `skills/`, `rules/`, `githooks/`, `codex/` | The installed content and the Codex hook adapter. |
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
+
+## Vendored packages
+
+The spec renderer parses Markdown with markdown-it-py. The package carries the wheels, so a
+project install needs no pip step and runs on any system Python 3.11 or newer.
+
+| Wheel | Holds | Licence |
+|---|---|---|
+| `vendor/markdown-it-py/4.3.0/markdown_it_py-4.3.0-py3-none-any.whl` | markdown-it-py, the Python port of the markdown-it parser (https://github.com/executablebooks/markdown-it-py). | MIT. The wheel holds its `LICENSE` and the `LICENSE.markdown-it` of the original parser. |
+| `vendor/mdurl/0.1.2/mdurl-0.1.2-py3-none-any.whl` | mdurl, the URL utilities that markdown-it-py imports (https://github.com/executablebooks/mdurl). | MIT. The wheel holds its `LICENSE`. |
+
+- Each version folder holds a `SHA256SUMS` file in `sha256sum` format.
+- `bin/ah` puts each wheel on the import path, and Python imports from a wheel as from a zip.
+- `ah install` copies `vendor/` with the engine, in a project install and in a global install.
+- `ah selftest` checks each wheel of the installed `vendor/` against its `SHA256SUMS`, in the case
+  `vendor`. A changed byte fails it.
+- A release of the harness moves a wheel version with its `SHA256SUMS`. The wheels get no update
+  by themselves.
+
+## Browser tests
+
+`tests/integration/spec/browser/` opens a rendered spec page in Chromium over `file://` with
+Python Playwright. The tests click the copy buttons, the code group tabs and the locale switches,
+read the clipboard and the device `iframe` elements, and check the page without JavaScript, in
+print and on the network. Playwright is a test-only dependency: without it the import fails.
+Run them on devbox from the repository root:
+
+```bash
+devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
+```
 
 ## Changes in 0.8.4
 

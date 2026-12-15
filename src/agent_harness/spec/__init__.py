@@ -1,9 +1,9 @@
 """The spec family: the renderer, the audit store, the audit digest, the Codex review and the goal.
 
     ah spec render [--strict] <file.md> [--out <dir>] | --all
+    ah spec compat --all | <file.md> ...
     ah spec audit digest|record|table ...
-    ah spec codex run|task ...
-    ah spec goal start|status|clear|check ...
+    ah spec codex run|task ... | goal start|status|clear|check ...
     ah spec restate <file> '<status>' [--archive]
     ah spec repoint <old> <new> [<old> <new> ...] [--apply]
     ah spec check | census [--json] | verify <old.html> <new.md>
@@ -19,6 +19,7 @@ from collections.abc import Callable
 USAGE = """usage: ah spec <command> [args]
 
   render   render a spec Markdown file to its HTML page
+  compat   compare each spec under the v0.8.4 parser and the current engine
   audit    list the rows of a spec for an auditor, save the verdict, print the table
   codex    run Codex as the second reviewer of a spec
   goal     start, read or clear a goal that holds the turn until the audit allows it
@@ -34,6 +35,12 @@ def _render(argv: list[str]) -> int:
     from agent_harness.spec import layout, render
 
     return render.main(argv, layout.from_config(config.load()))
+
+
+def _compat(argv: list[str]) -> int:
+    from agent_harness.spec.compat import main as run
+
+    return run(argv)
 
 
 def _audit(argv: list[str]) -> int:
@@ -86,6 +93,7 @@ def _census(argv: list[str]) -> int:
 
 COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "render": _render,
+    "compat": _compat,
     "audit": _audit,
     "codex": _codex,
     "goal": _goal,

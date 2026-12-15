@@ -28,6 +28,7 @@ The `[specs]` section of `.agents/harness.toml` holds the spec facts. Every key 
 | `pointerFiles` | `["*.md"]` | The git pathspecs of the files whose spec paths `spec check` resolves. |
 | `keep` | `[]` | Paths of settled documents that stay in their active folder, such as the living reference spec of an application. `spec check` does not ask to archive them and reports a path that names no document of an active folder. `lw-spec-reconcile` never moves them. |
 | `mockupLibrary` | `""` | A folder of project Python modules, relative to the repository root, that a board script imports beside the library of the `lw-spec-mockup` skill. Empty means none. An absolute path, a path with a `..` part or a path that is no folder stops the board script with an error that names the key. See [The project board library](#the-project-board-library). |
+| `extensions` | `""` | A folder of project Python modules, relative to the repository root, that add block kinds, inline marks and code lexers to the renderer. Empty means none. An absolute path or a path with a `..` part stops the command: ``config key specs.extensions must be a folder path relative to the repository root, with no `..` part, got '<value>'. Fix <config file>.`` A path that is no folder stops it too: `config key specs.extensions names <value>, which is no folder of <root>. Make the folder or fix <config file>.` See [Project extensions](#project-extensions). |
 
 The audit, goal and Codex commands read the base branch from `harness.baseBranch`. `land.sh`
 also reads `harness.gateCommand`. `AGENT_STATE_DIR` overrides `auditDir` for one process.
@@ -96,7 +97,8 @@ repos = ["../*", "private"]
 
 | Command | Behavior |
 |---|---|
-| `spec render [--strict] <file.md> [--out <dir>]` | Writes the page to the `out` folder of the source's spec folder, mirroring any `archive/` below it. `--out` names another folder, which must sit inside an `out` folder. It refuses a page that git tracks. It refuses an image whose file is missing, unless `specs.missingAssets` is `placeholder`. `--strict` refuses such an image in each mode, and a board problem (see [Pictures that a board links](#pictures-that-a-board-links)). |
+| `spec render [--strict] <file.md> [--out <dir>]` | Writes the page to the `out` folder of the source's spec folder, mirroring any `archive/` below it. `--out` names another folder, which must sit inside an `out` folder. It refuses a page that git tracks. It refuses an image whose file is missing, unless `specs.missingAssets` is `placeholder`. `--strict` refuses such an image in each mode, a board problem (see [Pictures that a board links](#pictures-that-a-board-links)) and each dialect warning (see [Refusals and warnings](#refusals-and-warnings)). Before the page it prints one `note:` line on stderr for each built-in part that a project part replaces. |
+| `spec compat --all \| <file.md> ...` | Renders each source with the frozen v0.8.4 parser and with the current engine, and prints each difference. See [Old specs and ah spec compat](#old-specs-and-ah-spec-compat). Exits 1 on a finding, 2 on a bad argument. |
 | `spec render [--strict] --all` | Renders every source of every spec folder and its archive. It follows `specs.missingAssets` and `--strict` like the render of one file. A `README.md` describes its folder, so it is no source, as in `census` and `check`. A refused source does not stop the rest: it prints one line that starts with the source and gives the reason, and the command then exits 1. |
 | `spec check` | Checks the tracked tree: a settled document outside the archive or an unsettled one inside it, a `superseded-by` path, every spec path in a file of `pointerFiles` outside an archive, and an asset that no document names and no board links. A spec folder on disk that holds no document is a finding too. Exits 1 on a finding. A spec folder with no folder on disk gets the line `no spec folder on disk: <folder>` and no finding. |
 | `spec census [--json]` | Counts the tracked documents of each folder by status. Lists a name in an active folder and its archive, a settled status with no evidence, and a document with no status. A spec folder with no folder on disk gets the line `no spec folder on disk: <folder>`, and `absent` in the JSON. |
@@ -115,15 +117,64 @@ archive, in this checkout first and then in the main checkout.
 
 ## The renderer
 
-The renderer reads the Markdown constructs that the specs use and refuses every other one with
-the file and the line. The constructs are a header block of H1, `Date:` and `Status:`, the
-optional `Subject:` and `Range:` fields and a standfirst, headings h2 to h4, paragraphs, ordered
-and unordered lists with nesting, fenced code blocks, pipe tables, blockquotes, images and videos
-under `assets/`, inline code, bold, italic, strikethrough and links. A literal Markdown mark in a
-finished page is a fact that a reader believes, so the renderer never passes one through.
-`tests/integration/spec/test_render_parity.py` compares the page, byte for
-byte, with the golden pages in `tests/fixtures/spec-render/`. The template is
-`src/agent_harness/spec/spec-template.html`.
+The source of a spec is CommonMark with GitHub tables and strikethrough, plus the Launchwright
+dialect of [The dialect](#the-dialect). The renderer writes one self-contained page from it. The
+template is `src/agent_harness/spec/spec-template.html`. The golden pages in
+`tests/fixtures/spec-render/` are the reference: `tests/integration/spec/test_render_parity.py`
+compares each page with its golden page, byte for byte.
+
+| Case | Behavior of the page |
+|---|---|
+| No JavaScript | Colours show. No copy button. Every tab and locale shows, stacked, with its label. A device `iframe` shows at its real width in a scroll box. |
+| Print | Colours print. Copy buttons and switches hide. Every tab and locale prints. |
+| Dark theme | Every block takes the dark palette, by `prefers-color-scheme` and by `[data-theme="dark"]`. |
+| Narrow screen | A code block scrolls on its own. Device frames wrap. |
+| Network | The page loads only itself and its `assets/` files. No font, script or style comes from another host. |
+
+The page holds the CSS and the script of a block kind, a mark or a lexer once, and only when the
+page uses it.
+
+### The base language
+
+The renderer reads a source in three steps:
+
+1. It reads the header block above the first `##`: the H1, `Date:`, `Status:`, the optional
+   `Subject:` and `Range:` fields and the standfirst.
+2. markdown-it-py parses the body with the `commonmark` preset, with `table` and `strikethrough`
+   on.
+3. The renderer walks the tokens and writes the page. A fence goes to a block kind or to the code
+   block. A heading, an image and a link keep their markup, their anchors and their asset walk.
+
+markdown-it-py is the Python port of markdown-it, the parser of the docs site. It and its one
+dependency, mdurl, are vendored wheels under `vendor/` (see the README). `bin/ah` puts each wheel
+on the import path, and Python imports from a wheel as from a zip, so no pip step runs.
+
+Some CommonMark rules stay off, so that an old spec keeps its reading:
+
+| Rule | Reading with the rule off |
+|---|---|
+| Raw HTML (`html_block`, `html_inline`) | A line such as `<div>` renders as escaped text. A spec page holds no raw HTML. |
+| Indented code (`code`) | A line with 4 or more leading spaces is never a code block, also after a blank line. It stays text of its list item or paragraph. |
+| Headings by underline (`lheading`) | A `---` line under a paragraph line stays paragraph text. After a blank line, `---` is a rule. |
+| Character references (`entity`) | `&amp;` shows as typed. |
+
+Three rules of `spec/old_reading.py` keep a reading of v0.8.4 where CommonMark reads otherwise:
+
+- A line `N. text` ends the paragraph above it for any number `N`. CommonMark lets only `1.`
+  interrupt a paragraph.
+- A table renders only outside a list item and a blockquote. Inside one, its rows stay text. So
+  a table cannot sit in a list item.
+- A backtick fence ends at the first line that starts with three backticks, whatever the length
+  of the fence and whatever follows them. So a backtick fence cannot show a backtick fence inside
+  it. A tilde fence keeps the CommonMark rule: a `~~~~markdown` fence can hold backtick fences.
+
+A blockquote renders as one paragraph of its lines without the `>` mark, so a quoted list or a
+quoted heading stays text.
+
+These refusals stay, with the same messages: an inline `data:` image, an image outside
+`assets/`, a missing asset under `specs.missingAssets = "refuse"`, a link with a scheme other
+than `http:`, `https:` and `mailto:`, and a page path that git tracks. A refusal names the first
+source line of its block.
 
 A fenced code block or a blockquote indented under a list item renders inside that `<li>`, as in
 CommonMark. The block starts on the item text line below, with or without a blank line between.
@@ -131,6 +182,429 @@ A code block loses the indent of its opening fence, so a line in it that looks l
 marker stays code. A paragraph indented under the item after the block stays in the item too.
 A fenced code block in an item refuses a line at or left of the item marker, and the refusal says
 to indent the line under the item text.
+
+### Old specs and `ah spec compat`
+
+One engine renders every spec, old and new. It has no legacy mode and reads no format header. An
+old spec renders with the current engine, gets the new look and keeps its words.
+
+- Every new refusal lives inside new syntax: a block kind, an inline mark with a known name, or a
+  `locales:` field.
+- An info string part that the engine does not know, and an inline mark with an unknown name,
+  print a warning and render as text. Only `--strict` refuses them.
+
+`ah spec compat` proves the reading:
+
+```bash
+python3 .claude/agent-harness/bin/ah spec compat --all
+python3 .claude/agent-harness/bin/ah spec compat docs/specs/2026-01-01-orders-design.md
+```
+
+It renders each source twice: with the frozen v0.8.4 parser, and with the current engine and the
+project extensions. It follows `specs.missingAssets` and never runs strict. `--all` takes every
+source of every spec folder and its archive. Each finding is one line:
+
+| Finding | Line |
+|---|---|
+| A word that only the v0.8.4 page shows. The word check is the one of `spec verify`. | `<file>: words only v0.8.4 shows: <word>, <word> and <n> more` |
+| A count that differs: `h2`, `h3`, `h4`, `table`, code blocks (`div.code`), `li` or `img`. | `<file>: <construct>: v0.8.4 writes <n>, the engine writes <m>` |
+| A refusal of the frozen parser. | `<file>: v0.8.4 refuses it: <message>` |
+| A refusal of the current engine. | `<file>: the engine refuses it: <message>` |
+
+The last line is `compat: <n> findings in <m> of <k> specs`. The command exits 1 on any finding.
+
+- Run `ah spec compat --all` before a change of the renderer lands. Fix a finding in the engine,
+  never in the old spec.
+- After a project moves its pin of agent-harness, run `ah spec compat --all` in that project. A
+  finding there is a bug of the harness, and a patch release fixes it.
+- The frozen parser is `spec/compat_v084.py`. Only `ah spec compat` imports it, and
+  `ah spec render` never loads it. The frozen parser and `ah spec compat` go in agent-harness
+  0.10.0.
+
+### The dialect
+
+Two forms extend Markdown. GitHub, an IDE and any Markdown reader still show both forms as text.
+
+A fenced block whose first info word names a block kind renders that kind. Any other word is a
+code language.
+
+| Block kind | Renders |
+|---|---|
+| `telegram` | A chat transcript. See [The telegram block](#the-telegram-block). |
+| `device` | Device frames. See [The device block](#the-device-block). |
+
+An inline mark has the form `:name[content]`, with optional attributes `{key="value" key2="v"}`.
+The colon starts a line or follows a space or an opening parenthesis. A code span never holds a
+mark. The content takes the other inline Markdown. A mark works in a paragraph, a list item, a
+heading, a table cell, the standfirst, a chat message and a device caption.
+
+| Inline mark | Example | Renders |
+|---|---|---|
+| `kbd` | `:kbd[Ctrl+C]` | A key cap. It takes no attribute. |
+| `badge` | `:badge[beta]{tone="warn"}` | A small chip. `tone` is `info`, `ok`, `warn` or `danger`, default `info`. |
+
+A known mark with an unknown attribute, or a `badge` with another tone, refuses the render. A
+mark with an unknown name, or with attributes that do not parse, prints a warning and renders as
+its source text.
+
+### Code blocks
+
+The info string of a fence has up to three parts:
+
+| Part | Form | Meaning |
+|---|---|---|
+| Word | The first word, such as `ts`, `console` or `telegram` | A block kind or a code language, read in lower case. |
+| Label | `[TypeScript]` | The tab label of a code group. |
+| Title | `title="modules/queue/ts/src/index.mts"` | The text of the header row, in place of the word. |
+
+An empty info string is `text`. The header row shows the title, else the label, else the word.
+Any other part on a code block, a second label or title included, prints a warning, stays in the
+header row and keeps the block. `--strict` refuses it. A built-in block kind refuses every part
+after its name.
+
+The renderer colours code when it writes the page, so the colours need no script and print. Each
+token is a `<span class="tk-<kind>">`: `k` keyword, `s` string, `n` number, `c` comment, `f`
+function name, `t` type, `p` property or key, `r` regular expression, `o` operator, `v` variable,
+and `prompt` and `out` for the prompt and the output of a `console` block. The page gives each
+kind a colour in the light and the dark palette.
+
+| Built-in lexer | Info words |
+|---|---|
+| TypeScript and JavaScript | `ts`, `typescript`, `tsx`, `js`, `javascript`, `jsx`, `mjs`, `mts` |
+| Python | `python`, `py` |
+| Shell script | `bash`, `sh`, `shell`, `zsh` |
+| Shell session | `console` |
+| JSON | `json`, `jsonc` |
+| TOML | `toml` |
+| YAML | `yaml`, `yml` |
+| HCL | `hcl`, `terraform`, `tf` |
+| SQL | `sql` |
+| CSS | `css` |
+| HTML and XML | `html`, `xml`, `svg` |
+| Diff | `diff` |
+| Env and INI | `env`, `dotenv`, `ini` |
+
+Every other word renders plain, `text`, `markdown`, `mermaid` and `caddyfile` included, unless a
+project lexer names it. The text of the `<code>` element equals the source, character for
+character, so the copy button, `ah spec verify` and a selection read the same text. A lexer reads
+the whole block, so a string or a comment over several lines keeps one colour. A built-in lexer
+never raises: a wrong token only gives a wrong colour.
+
+The page script adds a `Copy` button to the header row of each code block. A page with no
+JavaScript shows no button.
+
+| Block | The button copies |
+|---|---|
+| A code block | Its source. |
+| A code group | The source of the visible tab. |
+| `console` | Each line that starts with `$ ` or `# `, without the prompt. A line that ends in `\` takes the next line with it. |
+
+After a copy the button reads `Copied`, or `Copied 2 commands` in a `console` block, for 1.4
+seconds. A failure reads `Copy failed` and keeps the reason in the button title. The prompt of a
+`console` block takes no hand selection either.
+
+Two or more fenced code blocks that each carry a `[Label]`, with only blank lines between them,
+form one code group:
+
+~~~markdown
+```ts [TypeScript]
+const client = connect("db");
+```
+
+```python [Python]
+client = connect("db")
+```
+~~~
+
+- The header row shows one tab per block and the copy button. The first tab is open.
+- A click on a tab selects that label in every group of the page that has it. The choice lives
+  in the page only.
+- A label block alone renders as a plain block, with its label as the title.
+- A block kind never joins a group.
+
+### The `telegram` block
+
+A `telegram` block renders a chat between the acting user and a bot, from short typed lines:
+
+~~~markdown
+```telegram
+bot: Status Bot
+time: 12:04
+locales: en, ru
+
+> /alerts level critical
+< This chat now gets **critical** events only.
+  @ru Этот чат теперь получает только события **critical**.
+  [Level: warning] [Level: info]
+  @ru [Уровень: warning] [Уровень: info]
+  [Open the board](https://status.example.com/board)
+  @ru [Открыть доску](https://status.example.com/board)
+> press: Level: info
+! Level set to info.
+  @ru Уровень: info.
+~ This chat now gets **info** events and above.
+  @ru Этот чат теперь получает события **info** и выше.
+```
+~~~
+
+The header is the `key: value` lines before the first message line. Each field appears once:
+
+| Field | Value | Default |
+|---|---|---|
+| `bot` | The bot name in the chat header. The avatar shows its first letter. | `Bot` |
+| `chat` | `private`, or `group <title>`. A group shows its title in the header and the bot name over each bot message. | `private` |
+| `time` | One time, such as `12:04`, shown on each message. | No times. |
+| `locales` | The locale codes, the first one the default. See [Locales](#locales). | One locale, no switch. |
+| `frame` | `phone`: the chat shows inside a phone frame. | No frame. |
+
+| Line | Renders |
+|---|---|
+| `> <text>` | A message from the acting user, on the right. A leading `/command` takes the link colour. |
+| `< <text>` | A message from the bot, on the left. |
+| `~ <text>` | The bot edits its message. The new text shows as a bot message with an `edited` mark. A bot message must sit above it. |
+| `> press: <label>` | The user pressed that button of a keyboard above. A small centred line shows the label. |
+| `! <text>` | The notice that a press showed, as a dark toast. |
+| Indented `[A] [B]` | One inline keyboard row of the `<` or `~` line above. `[A](https://...)` is a URL button with an arrow mark. |
+| Indented other text | One more line of the message above. |
+| Indented `@<locale> ...` | The line or the keyboard row above, in that locale. |
+
+- The chat is a transcript. A button on the page does nothing when clicked.
+- Message text takes inline Markdown and the inline marks. A link passes the check of a Markdown
+  link. A URL button needs an `http:` or `https:` URL.
+- The chat is 390 px wide, the width of a phone screen, or narrower on a narrow page.
+- The chat and its frame follow the page theme, light or dark. The block draws no logo and no
+  brand mark.
+- A malformed line refuses the render with its line. See
+  [Refusals and warnings](#refusals-and-warnings).
+
+### The `device` block
+
+A `device` block shows an HTML layout, an image or a video from `assets/` in device frames:
+
+~~~markdown
+```device
+url: status.example.com/board
+bot: Status Bot
+locales: en, ru
+phone: assets/2026-12-13-status-app/board.{locale}.html
+miniapp: assets/2026-12-13-status-app/board.{locale}.html
+desktop: assets/2026-12-13-status-app/board.{locale}.html#probes
+caption: The board at phone width, inside Telegram, and at desktop width
+```
+~~~
+
+| Line | Meaning |
+|---|---|
+| `phone: <asset>` | A phone frame, viewport 390 x 844. |
+| `tablet: <asset>` | A tablet frame, viewport 820 x 1180. |
+| `desktop: <asset>` | A browser frame, viewport 1440 x 900, with the `url:` text in its address bar. |
+| `miniapp: <asset>` | A phone frame with the default Telegram Mini App header on top: a `Close` control, the `bot:` name and a menu control. The viewport under the header is 390 x 788. |
+| `ios: <asset>`, `android: <asset>` | Reserved for native app frames. Today they refuse the render. |
+| `url: <text>` | The address bar text of each desktop frame. Text only, never a link. |
+| `bot: <text>` | The name in each Mini App header. The default is `Bot`. |
+| `locales: <codes>` | The languages of the layout. See [Locales](#locales). |
+| `caption: <text>` | One caption above the row of frames. It takes inline Markdown and the inline marks. |
+
+- The block needs one frame line at least. A frame line may repeat, and each other line appears
+  once.
+- The frames sit side by side in the order of the lines, and wrap on a narrow page. Each frame
+  has its label under it, such as `phone 390 x 844`.
+- An asset is a path under `assets/`, as for an image. A URL refuses the render: a spec page
+  loads no URL. A `#fragment` after an `.html` path shows the layout at that anchor.
+- A missing file follows `specs.missingAssets` and `--strict`, as an image does. The frame then
+  shows the `image missing:` box.
+- An `.html` asset shows in an `iframe` with `sandbox="allow-scripts"`, `loading="lazy"`,
+  `tabindex="-1"` and no pointer input, at the viewport size of the frame. The sandbox has no
+  `allow-same-origin`, so the layout cannot read the page or its storage. The page script scales
+  the `iframe` to the frame width. With no JavaScript the `iframe` keeps its real width inside a
+  scroll box.
+- A `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` or `.svg` asset fills the frame width. A board that
+  links pictures takes the same `data:` path as an image.
+- An `.mp4` or `.webm` asset shows as a video with controls.
+- An asset with any other extension refuses the render.
+- The frames and the Mini App header take no input. The only control on the block is the locale
+  switch.
+
+The frame table is `FRAMES` in `src/agent_harness/spec/blocks/device_frames.py`: the name, the
+viewport and the chrome of each frame. A native app frame later adds a row there, with no new
+syntax.
+
+### Locales
+
+A layout that exists in several languages shows each language, with a switch on its block. The
+locales belong to the layout, never to the spec text.
+
+| Block | How it gets each language |
+|---|---|
+| `telegram` | Each `<`, `~` and `!` line, each line indented under it and each keyboard row has one `@<locale>` line under it for each locale after the first. A `>` line may have them too, for all the locales or for none. Without them, the user line is the same in each locale. |
+| `device` | `{locale}` in an asset path names one file per locale, such as `board.en.html` and `board.ru.html`. A path with no `{locale}` is the same in each locale. |
+| A project block kind | It imports `agent_harness.spec.blocks.locales`: `parse_locales(value, line)` reads the field, `switch(codes)` writes the switch, `panes(pairs)` writes one pane per locale, and `container_attrs()` puts the block in the page-wide locale group. |
+
+- A code is two or three lower-case letters, with an optional part such as `pt-BR`. The first
+  code is the default.
+- `locales: en, ru` adds an `EN` and a `RU` switch to the block header.
+- A missing `@ru` line refuses the render:
+  `<file>:<line>: the bot message has no 'ru' text; add '  @ru <text>' under it`.
+- A `@<locale>` line under a keyboard row holds the same number of buttons, with the URL buttons
+  in the same places.
+- A missing file of one locale follows `specs.missingAssets`, and the message starts with
+  `locale '<code>': `.
+- A `@<locale>` that `locales:` does not list refuses the render.
+- A click on a locale selects it in each block of the page that lists it. A `device` block then
+  shows the files of that locale. The choice lives in the page only.
+- With no JavaScript, each block shows its default locale, then each other locale under it with a
+  small label.
+
+### Project extensions
+
+A built-in part and a project part have one interface, `src/agent_harness/spec/extensions.py`.
+A project names its folder in `specs.extensions`:
+
+```toml
+[specs]
+extensions = "docs/specs/extensions"
+```
+
+A module of the folder defines any of these members:
+
+| Member | Meaning |
+|---|---|
+| `BLOCKS = {"name": render_block}` | Block kinds. `render_block(block)` gets a `Block` and gives the HTML of the block. |
+| `INLINES = {"name": render_inline}` | Inline marks. `render_inline(mark)` gets a `Mark` and gives the HTML of the mark. |
+| `LEXERS = {"word": tokens}` | Code lexers. `tokens(source)` gives a list of `(kind, text)` pairs. |
+| `CSS` | Optional. A CSS string that the page holds once when the page uses a part of the module. |
+| `SCRIPT` | Optional. A script string that the page holds once when the page uses a part of the module. |
+
+| Field | What a `Block` holds |
+|---|---|
+| `lines` | The body lines, without the fences. |
+| `line` | The source line of the opening fence. Body line `n` sits at source line `line + 1 + n`. |
+| `info` | The info string: `word`, `label`, `title` and `extra`. |
+| `assets` | `prefix`, the walk from the page to `assets/`. `check(path)`, why a file is missing, or None. `source(path)`, the `data:` source of a board, or None. `placeholder`, True when a missing file renders as a box. |
+| `inline(text)` | The HTML of one line of inline Markdown, with the marks and the link checks. |
+| `warn(message, line)` | A dialect warning. `--strict` turns it into a refusal. |
+
+A `Mark` holds `name`, `content` (already rendered HTML), `attrs` and `line`. A lexer kind is one
+of the kinds of [Code blocks](#code-blocks), or another lower-case name, and the page writes it as
+`<span class="tk-<kind>">`. The kind `text` gets no span. A part raises
+`ExtensionError(message, line)` for bad input. The renderer prints `<file>:<line>: <message>` and
+writes no page.
+
+```python
+# docs/specs/extensions/cards.py
+from agent_harness.spec.extensions import Block, ExtensionError, Mark
+from agent_harness.spec.html import esc
+
+
+def render_card(block: Block) -> str:
+    if not block.lines:
+        raise ExtensionError("a card needs a title line", block.line)
+    title, *rest = block.lines
+    body = "".join(f"<p>{block.inline(line)}</p>" for line in rest)
+    return f'<div class="card"><b>{esc(title)}</b>{body}</div>'
+
+
+def render_tag(mark: Mark) -> str:
+    return f'<span class="tag">{mark.content}</span>'
+
+
+BLOCKS = {"card": render_card}
+INLINES = {"tag": render_tag}
+CSS = ".card{border:1px solid var(--rule);padding:.5rem}"
+```
+
+- Each `.py` file of the folder that assigns `BLOCKS`, `INLINES` or `LEXERS` at the top level is
+  one module. The loader reads the modules in file name order. Another file is a helper that a
+  module imports. The folder goes to the end of `sys.path`, so a helper never hides a standard
+  module.
+- The folder is relative to the root of the checkout, as `specs.mockupLibrary` is. A worktree
+  uses its own copy.
+- A project name equal to a built-in name replaces the built-in for that project. A project
+  block kind can also take a word that was a code language. `ah spec render` prints one line on
+  stderr for each replacement, such as
+  `note: docs/specs/extensions/chat.py replaces the built-in block kind 'telegram'`.
+- Two project modules with one name stop the render, and the message names both files.
+- A module that fails to import stops the render with the file and the error.
+- The engine joins the texts of each lexer result and compares them with the source. A
+  difference stops the render and names the module, so a project lexer cannot change code text.
+- The renderer runs project code, as a board script does. `ah spec check` does not import the
+  folder.
+- `ah spec render` and `ah spec compat` load the folder, so a project name that meets an old info
+  word shows in `ah spec compat`. The `render-spec` hook and `ah spec verify` render with the
+  built-in parts only, and the hook prints no dialect warning.
+
+### Refusals and warnings
+
+A refusal prints `<file>:<line>: <message>` on stderr, writes no page and exits 1. A dialect
+warning prints `warning: <file>:<line>: <message>` on stderr, and the page is written.
+`--strict` refuses each dialect warning, with the refusal form.
+
+| Warning | Cause |
+|---|---|
+| `the info string part '<part>' is no [Label] and no title="..."; it stays in the label` | A code block info string has another part, or a second label or title. |
+| `no inline mark '<name>'; it renders as text` | No built-in or project mark has that name. |
+| `the inline mark '<name>' has malformed attributes; it renders as text` | The `{...}` after the mark is not a list of `key="value"` pairs. |
+
+| Refusal | Cause |
+|---|---|
+| `the inline mark 'kbd' takes no attribute, not '<key>'` | `kbd` takes no attribute. |
+| `the inline mark 'badge' takes only tone, not '<key>'` | `badge` takes `tone` only. |
+| `the badge tone '<tone>' is none of info, ok, warn, danger` | The tone is another word. |
+| `the telegram block takes nothing after its name; remove '<parts>'` | The fence has a label, a title or another part. |
+| `the telegram header has no field '<key>'; use bot, chat, time, locales or frame` | An unknown header field. |
+| `the header field '<key>' is set twice` | A header field repeats. |
+| `bot: needs a name such as Status Bot` | `bot:` is empty. |
+| `chat: is 'private' or 'group <title>', not '<value>'` | A bad `chat:` value. |
+| `time: is one time such as 12:04, not '<value>'` | A bad `time:` value. |
+| `frame: is 'phone', not '<value>'` | A bad `frame:` value. |
+| `a chat line starts with '> ', '< ', '~ ', '! ' or an indent, not '<line>'` | Any other line. |
+| `the <user message, bot message, edit or notice> has no text after '<mark> '` | A message line with no text. |
+| `the edit '~' has no bot message above it` | An edit before the first bot message. |
+| `'> press:' needs the label of a button` | A press line with no label. |
+| `no keyboard above holds the button '<label>'` | No keyboard row above has that label. |
+| `the keyboard row has no message line above it` | A keyboard row before the first message. |
+| `an indented line has no message line above it` | An indented line before the first message. |
+| `a keyboard row belongs to a bot message ('< ' or '~ '), not to a <kind>` | A keyboard row under a user, notice or press line. |
+| `a press line takes no indented line under it` | Text indented under a press line. |
+| `a URL button must name an http: or https: URL, not '<url>'` | A URL button with another scheme. |
+| `the '@<code>' line has no message line above it` | A locale line before the first message. |
+| `'@<code>' needs a locales: field in the header` | A locale line in a block with no `locales:`. |
+| `'@<code>' repeats the default locale; the line above is the '<code>' text` | A locale line for the first locale. |
+| `the locale '<code>' is not in locales: <codes>` | A locale line for an unlisted locale. |
+| `a press line takes no '@<code>' line; its label comes from the keyboard` | A locale line under a press line. |
+| `the line above has two '@<code>' lines` | Two lines for one locale. |
+| `'@<code>' needs text` | An empty locale line. |
+| `the '@<code>' line under a keyboard row needs buttons such as [Label]` | A locale line under a row holds no buttons. |
+| `the '<code>' row has <n> buttons and the row above has <m>` | The button counts differ. |
+| `the '<code>' row must keep the URL buttons of the row above in place` | A URL button moved or changed kind. |
+| `the <noun> has no '<code>' text; add '  @<code> <text>' under it` | A message line or keyboard row lacks a locale. A keyboard row asks for `[<label>] ...`. |
+| `'<code>' is no locale code such as en or pt-BR` | A bad code in `locales:`. |
+| `locales: lists a code twice in '<value>'` | A code repeats in `locales:`. |
+| `the device block takes no info string part after 'device'` | The fence has a label, a title or another part. |
+| `'<text>' is no device line such as 'phone: assets/<file>'` | A line that is no `key: value` line. |
+| `the device block has no line '<key>:'; it takes phone:, tablet:, desktop:, miniapp:, url:, bot:, locales:, caption:` | An unknown key. |
+| `the line '<key>:' has no value` | A line with an empty value. |
+| `the device block sets '<key>:' twice` | A field other than a frame repeats. |
+| `the device block holds no frame line such as 'phone: assets/<file>'` | The block has no frame line. The line is the line of the fence. |
+| `the ios frame is reserved for native app frames and has no renderer yet` | An `ios:` line. `android:` gets the same message with its name. |
+| `a device asset must be an assets/ path, not the URL '<value>'; a spec page loads no URL` | The asset is a URL. |
+| `a device asset must be a path under assets/, not '<value>'` | The path is outside `assets/` or holds `..`. |
+| `the device asset '<path>' is no .html, .png, .jpg, .jpeg, .webp, .gif, .svg, .mp4, .webm file` | Another extension. |
+| `a #fragment works only after an .html asset, not '<value>'` | A fragment after an image or a video. |
+| `the path '<path>' holds {locale}, but the block has no locales: line` | `{locale}` with no `locales:`. |
+| `locale '<code>': the image assets/<file> has no file at <folder>/assets/<file>` | A file of one locale is missing, under `refuse` or `--strict`. Under `placeholder` it is a warning. |
+
+| Extension refusal | Cause |
+|---|---|
+| `<file> fails to import: <error type>: <error>` | A project module raises on import or does not parse. |
+| `<file>: BLOCKS must be a dict of names to functions` | A member is no dict of names to functions. `INLINES` and `LEXERS` get the same message. |
+| `<file>: CSS and SCRIPT must be strings` | `CSS` or `SCRIPT` is no string. |
+| `<file> and <file> both define the <noun> '<name>'` | Two project modules use one name. The noun is `block kind`, `inline mark` or `lexer`. |
+| `the lexer of <file> changed the code text` | The texts of a lexer result do not join to the source. |
+
+The first four refusals come from the load of the folder. They print before any page, with no
+line number, and `spec render` of one file puts the source path in front. The lexer refusal comes
+during the render and names the source with no line number.
 
 ### Missing images
 
@@ -148,7 +622,8 @@ missingAssets = "placeholder"
 ```
 
 Use `placeholder` while a spec waits for its boards, so the text has a review page before the
-images exist. A missing `.mp4` or `.webm` gets the same box with the same text.
+images exist. A missing `.mp4` or `.webm` gets the same box with the same text. A missing asset
+of a `device` frame follows the same mode (see [The device block](#the-device-block)).
 
 `ah spec render --strict` refuses a missing image in each mode, with the message and the exit
 code of the mode `refuse`. Run it before a spec lands, so no page with a box reaches the base
@@ -308,5 +783,5 @@ whose evidence names no file is touched by every move.
 
 | Hook | Events | Behavior |
 |---|---|---|
-| `render-spec` | PostToolUse (Write, Edit), Stop | Renders a changed spec. At Stop it also renders a spec that a shell command wrote, and holds a turn whose reply links a page that does not exist. The Stop pass takes only the changed specs that a tool call of this session or of its subagents named: a Write or Edit path, or a shell command that holds the file name. Another session's spec in the shared checkout never reaches it, so a half-written spec there wakes no other session. A transcript with no Claude Code tool call, such as a Codex one, filters nothing. It renders only inside `CLAUDE_PROJECT_DIR` and its `.claude/worktrees/`. It follows `specs.missingAssets` of the checkout that it renders in: in the mode `placeholder` it adds each `warning:` line after the page link. In each mode it adds the `warning:` line of a board problem. It has no strict mode. |
+| `render-spec` | PostToolUse (Write, Edit), Stop | Renders a changed spec. At Stop it also renders a spec that a shell command wrote, and holds a turn whose reply links a page that does not exist. The Stop pass takes only the changed specs that a tool call of this session or of its subagents named: a Write or Edit path, or a shell command that holds the file name. Another session's spec in the shared checkout never reaches it, so a half-written spec there wakes no other session. A transcript with no Claude Code tool call, such as a Codex one, filters nothing. It renders only inside `CLAUDE_PROJECT_DIR` and its `.claude/worktrees/`. It follows `specs.missingAssets` of the checkout that it renders in: in the mode `placeholder` it adds each `warning:` line after the page link. In each mode it adds the `warning:` line of a board problem. It has no strict mode. It renders with the built-in block kinds, marks and lexers only, so a project part of `specs.extensions` renders as a plain code block or as text there, and it prints no dialect warning. Run `ah spec render` to see the page with the project parts. |
 | `goal-spec` | Stop | Holds a turn until the saved audit of each goal spec shows zero open rows on the current base commit. A move of the base branch that touches no row keeps the audit fresh (see [Audit carry](#audit-carry)). A move that touches rows holds with `rows-touched`, which names each row and its files, and a partial pass that closes them is progress. Progress is a smaller set of waiting rows. A `rows-touched` set that is no subset of the smallest set becomes the new smallest set, with no refill. Commits of other sessions do not count. Each waiting set gets 8 work holds, and a stop with no tool call since the last hold ends the budget with one report hold. The goal then parks as `no-progress`. It also parks as `waits-on-operator` when a blocked row or a row above the goal level reached the operator, as `hold-cap` after 30 holds, and as `idle` after 48 hours with no progress. A parked goal holds no turn. It wakes on fewer waiting rows or a new `spec goal start`. A stale audit with waiting rows is judged by its rows: `stale-audit` holds only when no row waits, and only for a spec commit, a move above `specs.carryMaxCommits` or an unknown read commit. `skills/lw-goal-spec/SKILL.md` has the verdicts. |

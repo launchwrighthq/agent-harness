@@ -54,6 +54,17 @@ into the main checkout path by hand. The `render-spec` hook renders a changed so
 Edit and at the end of a turn. At the end of a turn it also checks each page link in the reply. It
 renders a missing page whose source is in that checkout, else it holds the turn.
 
-Markdown links, tables, fenced code, and images and videos under the spec folder's `assets/`
-render. A `mermaid` block renders as a labelled code block. An image with no file refuses the
-render. With `specs.missingAssets = "placeholder"` it renders as a box and a warning.
+The source is CommonMark with GitHub tables and strikethrough. Raw HTML, indented code and
+headings by underline stay off, so they render as text. A table in a list item stays text. A
+backtick fence ends at the first line that starts with three backticks, so show fences inside a
+block with a `~~~~` fence.
+
+The Launchwright dialect adds two forms. A fence whose first word names a block kind renders that
+kind: `telegram` for a bot chat, `device` for a layout from `assets/` in device frames. An inline
+mark such as `:kbd[Ctrl+C]` or `:badge[beta]{tone="warn"}` renders inside a sentence. A fence in
+a known language gets colours and a copy button. Adjacent fences with a `[Label]` form one group
+with tabs. Section 6 of `.claude/skills/lw-spec-write/SKILL.md` gives each form.
+
+Images and videos under the spec folder's `assets/` render. A `mermaid` block renders as a
+labelled code block. An image with no file refuses the render. With
+`specs.missingAssets = "placeholder"` it renders as a box and a warning.

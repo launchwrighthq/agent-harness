@@ -7,6 +7,21 @@ description: Use when a spec or a plan needs a picture of a screen, a state, a d
 
 This skill says how to draw. `lw-spec-write` says where the spec goes and how the page renders.
 
+## Pick the form
+
+| The picture shows | Form | Why |
+|---|---|---|
+| A bot exchange: commands, replies, keyboards, presses and notices | A `telegram` block in the spec text | The words stay in the spec, so `ah spec verify`, the audit and a text search see them. A reply change is a text edit. |
+| A layout that exists as HTML, at phone, tablet, desktop or Mini App width | A `device` block that names an `.html` file under `assets/` | The page shows the real layout at the real viewport, in each locale of `locales:`. |
+| A drawn screen, a state, a dialog or a flow with pins and a legend | A board: an SVG that a script of this skill draws | A board shows a design before the product has HTML for it. |
+
+Section 6 of `lw-spec-write` gives the syntax of the two blocks. A `device` block can also show a
+board or a capture in a frame: name the `.svg` or `.png` file. An HTML layout for a `device`
+block lives in the same `assets/<date>-<topic>/` folder as the boards, and takes the tokens and
+the real copy of the product, as a board does. `{locale}` in its path names one file per locale,
+such as `board.en.html` and `board.ru.html`. Each frame of the page draws the layout with no
+input, so a layout needs no working control.
+
 ## Product facts
 
 The adapter folder comes from the config. Read it first:
@@ -35,9 +50,9 @@ mistake made before.
 A prose description of a screen is not a design, and flat grey boxes are a wireframe. The user
 asked for a picture of the product as it will look, with its tokens, its copy and its art.
 
-## The format
+## The board format
 
-Generated SVG, drawn with one library: [boards.py](boards.py) beside this file. Each spec has
+A board is generated SVG, drawn with one library: [boards.py](boards.py) beside this file. Each spec has
 one script in the assets folder of its spec folder, `<spec folder>/assets/<date>-<topic>-boards.py`.
 It imports the library and writes into `<spec folder>/assets/<date>-<topic>/`. The spec folders
 come from `ah config get specs.dirs`, for example `docs/specs`. Never edit a generated SVG by
@@ -202,7 +217,9 @@ b.save("<spec folder>/assets/<date>-<topic>/phone-home.svg")  # href="<sha256>.p
 ```
 
 The spec names the basename of every file it holds in `assets/`. `ah spec check` fails on an
-asset that no document names.
+asset that no document names. The check reads `board.{locale}.html` of a `device` block as one
+literal name, so it does not find `board.en.html` and `board.ru.html` there. Name each locale
+file in the spec text too, for example in a sentence under the block.
 
 ## Look at every board before you commit it
 

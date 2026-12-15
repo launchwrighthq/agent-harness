@@ -1,0 +1,226 @@
+"""The `device` block: assets under `assets/` in phone, tablet, desktop and Mini App frames.
+
+An `.html` asset shows in a sandboxed `iframe` at the real viewport of the frame, with no pointer
+input. `SCRIPT` scales each `iframe` to the frame width. With no JavaScript the `iframe` keeps
+its real width inside a scroll box. `device_frames` holds the frame table and the line parser.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from agent_harness.spec.blocks import device_frames, locales
+from agent_harness.spec.blocks.device_frames import Device, Frame, Shot
+from agent_harness.spec.extensions import (
+    Block,
+    BlockRender,
+    ExtensionError,
+    InlineRender,
+    Lexer,
+)
+from agent_harness.spec.html import esc
+
+
+@dataclass
+class _Draw:
+    """One render of a block. `warned` keeps one warning per missing file."""
+
+    block: Block
+    device: Device
+    warned: set[str] = field(default_factory=set)
+
+
+def render(block: Block) -> str:
+    info = block.info
+    if info.label is not None or info.title is not None or info.extra:
+        raise ExtensionError(
+            "the device block takes no info string part after 'device'", block.line
+        )
+    device = device_frames.parse(block.lines, block.line + 1, block.line)
+    draw = _Draw(block, device)
+    if not device.codes:
+        return f'<div class="dv-block">{_head(draw)}{_row(draw, None)}</div>'
+    body = locales.panes([(code, _row(draw, code)) for code in device.codes])
+    return f'<div class="dv-block" {locales.container_attrs()}>{_head(draw)}{body}</div>'
+
+
+def _head(draw: _Draw) -> str:
+    caption, codes = draw.device.caption, draw.device.codes
+    if caption is None and not codes:
+        return ""
+    cap = "" if caption is None else f'<span class="dv-cap">{draw.block.inline(caption)}</span>'
+    switch = locales.switch(codes) if codes else ""
+    return f'<div class="dv-head lw-head">{cap}{switch}</div>'
+
+
+def _row(draw: _Draw, code: str | None) -> str:
+    frames = "".join(_figure(draw, shot, code) for shot in draw.device.shots)
+    return f'<div class="dv-row">{frames}</div>'
+
+
+def _figure(draw: _Draw, shot: Shot, code: str | None) -> str:
+    frame = shot.frame
+    path = device_frames.locale_path(shot.path, code)
+    viewport = _viewport(draw, shot, path, code)
+    label = f"{frame.name} {frame.width} x {frame.height}"
+    return (
+        f'<figure class="dv-frame dv-frame-{frame.name}">{_chrome(draw, frame, viewport)}'
+        f"<figcaption>{esc(label)}</figcaption></figure>"
+    )
+
+
+def _chrome(draw: _Draw, frame: Frame, viewport: str) -> str:
+    if frame.chrome == "browser":
+        url = esc(draw.device.url)
+        bar = f'<div class="dv-bar"><i></i><i></i><i></i><span class="dv-url">{url}</span></div>'
+        return f'<div class="dv-browser">{bar}{viewport}</div>'
+    if frame.chrome == "tablet":
+        return f'<div class="dv-shell dv-tablet"><div class="dv-screen">{viewport}</div></div>'
+    status = '<div class="dv-status"><i class="dv-island"></i></div>'
+    if frame.chrome == "miniapp":
+        head = (
+            '<div class="dv-mini-head"><span class="dv-mini-x">Close</span>'
+            f'<span class="dv-mini-t">{esc(draw.device.bot)}</span>'
+            '<span class="dv-mini-m"><i></i><i></i><i></i></span></div>'
+        )
+        return (
+            f'<div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen">{status}{head}'
+            f"{viewport}</div></div>"
+        )
+    return f'<div class="dv-shell dv-phone"><div class="dv-screen">{status}{viewport}</div></div>'
+
+
+def _missing(draw: _Draw, shot: Shot, file: str, code: str | None) -> str | None:
+    """Why `file` has no file, named with its locale when the path holds `{locale}`."""
+    check = draw.block.assets.check
+    problem = check(file) if check is not None else None
+    if problem is None:
+        return None
+    if code is not None and device_frames.LOCALE in shot.path:
+        problem = f"locale '{code}': {problem}"
+    if not draw.block.assets.placeholder:
+        raise ExtensionError(problem, shot.line)
+    if file not in draw.warned:
+        draw.warned.add(file)
+        draw.block.warn(problem, shot.line)
+    return problem
+
+
+def _viewport(draw: _Draw, shot: Shot, path: str, code: str | None) -> str:
+    frame = shot.frame
+    ratio = f"aspect-ratio:{frame.width}/{frame.height}"
+    file = path.partition("#")[0]
+    if _missing(draw, shot, file, code) is not None:
+        box = f'<span class="missing-asset">image missing: {esc(file)}</span>'
+        return f'<div class="dv-viewport dv-missing" style="{ratio}">{box}</div>'
+    assets = draw.block.assets
+    title = esc(f"{frame.name}: {path}", True)
+    kind = device_frames.asset_kind(file)
+    if kind == "html":
+        size = f"width:{frame.width}px;height:{frame.height}px"
+        return (
+            f'<div class="dv-viewport dv-fit" data-w="{frame.width}" data-h="{frame.height}" '
+            f'style="{ratio}"><iframe src="{esc(assets.prefix + path, True)}" '
+            f'sandbox="allow-scripts" loading="lazy" tabindex="-1" title="{title}" '
+            f'style="{size}"></iframe></div>'
+        )
+    own = assets.source(file) if assets.source is not None and kind == "image" else None
+    src = esc(own if own is not None else assets.prefix + file, True)
+    if kind == "video":
+        media = (
+            f'<video src="{src}" controls playsinline preload="metadata" title="{title}"></video>'
+        )
+    else:
+        media = f'<img src="{src}" alt="{title}" loading="lazy">'
+    return f'<div class="dv-viewport dv-media" style="{ratio}">{media}</div>'
+
+
+BLOCKS: dict[str, BlockRender] = {"device": render}
+INLINES: dict[str, InlineRender] = {}
+LEXERS: dict[str, Lexer] = {}
+
+_DARK = (
+    "--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;"
+    "--dv-head-rule:#0e1621"
+)
+
+CSS = (
+    """
+.dv-block{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;--dv-head-sub:#8a9299;
+  --dv-head-link:#3390ec;--dv-head-rule:#e6edeb;margin:0 0 1.6rem}
+.dv-head{display:flex;align-items:center;gap:1rem;margin:0 0 .9rem;
+  padding:.35rem .5rem .35rem .9rem;background:var(--sunk);border:1px solid var(--rule-soft);
+  border-radius:6px}
+.dv-cap{flex:1;font-size:.8rem;color:var(--ink-soft)}
+.dv-row{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-end}
+.dv-frame{margin:0;min-width:0;max-width:100%}
+.dv-frame figcaption{font-family:var(--mono);font-size:.7rem;color:var(--ink-faint);
+  margin-top:.5rem;text-align:center}
+.dv-frame-desktop{flex:1 1 360px}
+.dv-shell{max-width:100%;background:var(--dv-bezel);box-shadow:0 0 0 1px var(--rule),var(--shadow)}
+.dv-phone{width:234px;padding:10px;border-radius:38px}
+.dv-tablet{width:364px;padding:12px;border-radius:24px}
+.dv-screen{position:relative;overflow:hidden;border-radius:29px;background:var(--surface)}
+.dv-tablet .dv-screen{border-radius:14px}
+.dv-status{height:24px;display:flex;align-items:center;justify-content:center;
+  background:var(--surface)}
+.dv-miniapp .dv-status{background:var(--dv-head-bg)}
+.dv-island{width:74px;height:20px;border-radius:12px;background:var(--dv-bezel)}
+.dv-mini-head{height:32px;padding:0 12px;display:flex;align-items:center;gap:.5rem;
+  background:var(--dv-head-bg);color:var(--dv-head-ink);font-family:var(--sans);
+  font-size:.72rem;line-height:1;border-bottom:1px solid var(--dv-head-rule);user-select:none;
+  pointer-events:none}
+.dv-mini-x,.dv-mini-m{flex:0 0 3rem;display:flex;align-items:center}
+.dv-mini-x{color:var(--dv-head-link)}
+.dv-mini-m{justify-content:flex-end;gap:3px}
+.dv-mini-m i{width:4px;height:4px;border-radius:50%;background:var(--dv-head-sub)}
+.dv-mini-t{flex:1;min-width:0;text-align:center;font-weight:600;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.dv-browser{border:1px solid var(--rule);border-radius:8px;overflow:hidden;
+  box-shadow:var(--shadow);background:var(--surface)}
+.dv-bar{display:flex;align-items:center;gap:.4rem;padding:.45rem .7rem;background:var(--sunk);
+  border-bottom:1px solid var(--rule-soft)}
+.dv-bar i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--rule)}
+.dv-url{flex:1;min-width:0;min-height:1.4em;margin-left:.6rem;padding:.15rem .5rem;
+  background:var(--surface);border:1px solid var(--rule-soft);border-radius:4px;
+  font-family:var(--mono);font-size:.68rem;color:var(--ink-faint);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;user-select:none}
+.dv-viewport{position:relative;width:100%;overflow:auto;background:#fff}
+.dv-viewport iframe{display:block;border:0;background:#fff;pointer-events:none}
+.dv-viewport.is-fit{overflow:hidden}
+.dv-viewport.is-fit iframe{position:absolute;top:0;left:0;transform-origin:0 0}
+.dv-media{overflow-y:auto;overflow-x:hidden}
+.dv-media img{display:block;width:100%;height:auto}
+.dv-media video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
+.dv-missing{display:flex;align-items:center;justify-content:center;padding:.5rem;
+  background:var(--sunk)}
+.dv-missing .missing-asset{margin:0}
+@media print{.dv-viewport{overflow:hidden}}
+"""
+    + "@media (prefers-color-scheme:dark){"
+    + f':root:not([data-theme="light"]) .dv-block{{{_DARK}}}}}\n'
+    + f':root[data-theme="dark"] .dv-block{{{_DARK}}}\n'
+)
+
+SCRIPT = """
+(function(){
+  function fit(v){
+    var f = v.querySelector('iframe');
+    if (!f) return;
+    v.classList.add('is-fit');
+    var w = +v.dataset.w, h = +v.dataset.h, s = v.clientWidth / w;
+    if (!s) return;
+    v.style.height = (h * s) + 'px';
+    f.style.transform = 'scale(' + s + ')';
+  }
+  var views = document.querySelectorAll('.dv-fit');
+  if (window.ResizeObserver) {
+    var watch = new ResizeObserver(function(rows){ rows.forEach(function(r){ fit(r.target); }); });
+    views.forEach(function(v){ watch.observe(v); });
+  } else {
+    var all = function(){ views.forEach(fit); };
+    addEventListener('resize', all);
+    all();
+  }
+})();
+"""

@@ -15,6 +15,10 @@ if sys.version_info < (3, 11):  # noqa: UP036
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+# The vendored wheels, such as the Markdown parser of the spec renderer. Python imports from a
+# wheel as from a zip, so no pip step runs.
+for wheel in sorted((ROOT / "vendor").glob("*/*/*.whl")):
+    sys.path.insert(1, str(wheel))
 
 from agent_harness import cli  # noqa: E402
 

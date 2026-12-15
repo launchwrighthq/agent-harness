@@ -21,10 +21,11 @@ ENGINE_DIR = ".claude/agent-harness"
 # The folders of the package that hold the source of each rule, skill and git hook.
 SOURCE_PARTS = ("rules", "skills", "githooks")
 # The folders of the package that a project install copies. The installed copy mirrors them, so
-# it is a package root too and `ah install` runs from it.
-ENGINE_PARTS = ("bin", "src", "hooks", "tools", "codex", *SOURCE_PARTS)
+# it is a package root too and `ah install` runs from it. `vendor` holds the wheels that the
+# engine imports, such as the Markdown parser.
+ENGINE_PARTS = ("bin", "src", "vendor", "hooks", "tools", "codex", *SOURCE_PARTS)
 # A global install runs no hook, so it leaves out the hooks and the Codex adapter.
-GLOBAL_ENGINE_PARTS = ("bin", "src", "tools")
+GLOBAL_ENGINE_PARTS = ("bin", "src", "vendor", "tools")
 MANIFEST_FILE = "harness.toml"
 EXTRA_DIR = f"{ENGINE_DIR}/manifests"
 LOCK_FILE = f"{ENGINE_DIR}/lock.json"
