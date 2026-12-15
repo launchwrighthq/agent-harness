@@ -4,7 +4,8 @@ from typing import Any
 
 import pytest
 
-from agent_harness.spec.goal import evaluate, hold_message, waiting_set
+from agent_harness.spec.carry import Carry, TouchedRow
+from agent_harness.spec.goal import GATES, evaluate, hold_message, waiting_set
 
 HEAD = "a" * 40
 Audits = dict[str, dict[str, Any] | None]
@@ -147,3 +148,66 @@ def test_lets_the_turn_end_while_agents_still_run() -> None:
 
     assert verdict.kind == "agents-running"
     assert not verdict.holds
+
+
+READ = "b" * 40
+
+
+def touched(rid: str, why: str, path: str) -> Carry:
+    return Carry(counts={READ: 2}, rows=(TouchedRow(rid, "r", READ, (why,), (path,)),))
+
+
+def test_carries_an_audit_across_a_move_that_touched_no_row(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), head=READ)}
+
+    carries = {"a": Carry(None, {READ: 3})}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, carries=carries)
+
+    assert verdict.kind == "met"
+    assert not verdict.holds
+
+
+def test_holds_the_touched_rows_and_names_each_with_its_files(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), done("R2"), head=READ)}
+    carries = {"a": touched("R2", "src/x.py lines 4-6 changed", "src/x.py")}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, carries=carries)
+
+    assert verdict.kind == "rows-touched"
+    assert verdict.kind not in GATES
+    assert waiting_set(verdict) == ["a:R2"]
+    assert hold_message(verdict) == (
+        "goal-spec: not done (rows-touched)\n"
+        "a: trunk moved 2 commits since R2 was read\n"
+        "  R2 (r): src/x.py lines 4-6 changed\n"
+        "Run /lw-spec-audit a --rows R2."
+    )
+
+
+def test_holds_a_stale_audit_when_the_carry_check_gives_up_on_the_move(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), head=READ)}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, carries={"a": Carry("base")})
+
+    assert verdict.kind == "stale-audit"
+    assert verdict.notes["a"] == f"the audit read trunk at {'b' * 9}, trunk is {'a' * 9}"
+
+
+def test_holds_a_stale_audit_when_the_move_changed_the_spec_file(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), head=READ)}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, carries={"a": Carry("spec")})
+
+    assert verdict.kind == "stale-audit"
+    assert verdict.reason.startswith("trunk or a spec moved since the audit.")
+
+
+def test_names_the_touched_rows_beside_the_open_rows(auditor: str) -> None:
+    audits: Audits = {"a": make_audit(auditor, done("R1"), missing("R2"), head=READ)}
+    carries = {"a": touched("R1", "src/x.py changed", "src/x.py")}
+
+    verdict = evaluate(make_goal(), audits, HEAD, True, "", 0, carries=carries)
+
+    assert verdict.kind == "open"
+    assert verdict.notes["a"] == "open R2; R1 touched by 1 file"

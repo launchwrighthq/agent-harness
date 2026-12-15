@@ -229,6 +229,8 @@ SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "commit": "ask",
         # Relative to the main checkout, so every worktree shares one audit store.
         "auditDir": ".claude/state",
+        # A base move of more commits than this since a row was read makes the whole audit stale.
+        "carryMaxCommits": 500,
         # The checks that `ah spec check` runs, and the git pathspecs it reads pointers from.
         "checks": ["archive", "superseded", "pointers", "assets"],
         "pointerFiles": ["*.md"],
