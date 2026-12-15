@@ -91,6 +91,20 @@ The hooks, the rules and the git hooks are in [docs/hooks.md](docs/hooks.md).
 | `docs/` | One document per area. |
 | `tests/unit/`, `tests/integration/` | The tests. |
 
+## Changes in 0.8.4
+
+A goal no longer loops on a stale audit when another session lands. Two Stop hooks no longer act on
+the work of another session, or on a product name that looks like a row ID.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Audit carry | Each done audit row records `paths` (files and line ranges) at its `read` commit. A base move that touches no cited line keeps the audit fresh. A move that touches rows gives the verdict `rows-touched` for those rows only. A spec commit, a move above `specs.carryMaxCommits` (default 500) or an unknown read commit still gives `stale-audit`. | [docs/spec.md](docs/spec.md) |
+| Partial audit pass | `ah spec audit record --read <commit>` stores the commit the reviewer read, and `--update <ids>` replaces only those rows. `ah spec audit digest --rows <ids>` prints those rows and what touched each one. `ah spec audit table` and `ah spec goal status` show the carry. | [skills/lw-spec-audit/SKILL.md](skills/lw-spec-audit/SKILL.md) |
+| Spec render at Stop | `render-spec` renders at Stop only the changed specs that a tool call of the session or of its subagents named. A half-written spec of another session wakes no session. | [docs/spec.md](docs/spec.md) |
+| Row IDs in a reply | With a Claude Code transcript, `reply-row-ids` flags only the row IDs of the specs the session named, less the tokens the session writes as product names. | [docs/hooks.md](docs/hooks.md) |
+
+always-loaded rules: +0 bytes against v0.8.3
+
 ## Changes in 0.8.3
 
 A red landing reruns the gate on the same merged tree before it merges a moved base, so a gate
