@@ -424,8 +424,20 @@ On a finding, the hook exits 2 with the findings and the rule on stderr, so the 
 and the agent sends the reply again with the words. The hook lists eight findings at most, and
 counts the rest.
 
-The test reads the shape of a token, so `S3` or `H1` can be a finding. For that reason the hook
-holds a turn once per hold key, with the state files of the comment budget, in the folder
+The shape alone also fits a product name, such as the storage service `S3`. So with a Claude
+Code transcript, an ID-shaped token counts only when it is a row ID of the session's specs:
+
+- A spec of the session is a Markdown file with a `Status:` line that a tool call of the session
+  or of its subagents named, as a path or in a shell command. A token counts when a table row of
+  such a spec starts with it.
+- A token that the session, or the reply, writes as a name does not count in that session: right
+  after a capitalized word inside a sentence ("Cloudflare R2"), or right before a word such as
+  `bucket`, `driver`, `token`, `API` or `storage` ("R2 bucket"). The words of the user count too.
+- A session that named no spec holds no turn for an ID-shaped token.
+- A transcript with no Claude Code tool call, such as a Codex one, leaves the shape test alone.
+
+A token can still pass both tests and be no row. For that reason the hook holds a turn once per
+hold key, with the state files of the comment budget, in the folder
 `reply-row-ids/`. The hold key is the sorted set of the flagged IDs. A pointer cell has no ID, so
 its finding line goes in the key. A Stop that flags the same IDs lets the turn end, whatever the
 text around them. A Stop that flags another ID holds the turn again. A state file that the hook

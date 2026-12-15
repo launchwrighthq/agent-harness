@@ -5,12 +5,10 @@ PostToolUse on Write and Edit renders the page when the file appears. A matcher 
 cannot see a heredoc, a `sed -i` or a script, so Stop compares each changed spec that a tool call
 of this session named with its page, and renders a missing or stale page. Stop also holds the
 turn (exit 2) when a page link of the reply opens nothing, and names the checkout that holds the
-page: the page folder stays out of git. The renderer is the engine beside this hook, so the
-payload never picks the code that runs. A render goes only into `CLAUDE_PROJECT_DIR` or one of
-its `.claude/worktrees/`. A failed render is reported, so a spec with no `Date:` or `Status:`
-line is named on the first write. The spec folders and the page folder come from `[specs]`. A
-spec folder can sit in a nested repository of the project, also through a link in a worktree:
-the project's config renders its files.
+page: the page folder stays out of git. The engine beside this hook renders, so the payload
+never picks the code. A render goes only into `CLAUDE_PROJECT_DIR` or its `.claude/worktrees/`,
+and a failed one is reported. `[specs]` names the spec folders and the page folder. A spec
+folder can sit in a nested repository, also through a worktree link: the project config renders.
 """
 
 from __future__ import annotations
