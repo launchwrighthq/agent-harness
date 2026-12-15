@@ -26,6 +26,10 @@ workflow and of a matrix onto the job key of the workflow file. It maps each job
 with `deploy.phases`. The serving half runs the read method of each target of
 `deploy.targets`.
 
+With `deploy.runsCommand` set, the CI half also reads the run records of `lw deploy runs`. A
+record of a CI run merges into its GitHub run, and a workstation record prints as a run of its
+own (see Run records).
+
 The current view walks back from the newest run until it holds two answers. The first is the
 newest run that moved something. The second is, for each serving phase, the newest run where
 that phase succeeded. It reads 20 runs at most.
@@ -44,6 +48,8 @@ A green run alone never reads as deployed. The verdict of one run comes in this 
    phases give `deployed`, and another serving phase gives `served <surfaces> only`.
 7. Else the run gives `moved <surfaces>, no serving phase succeeded`, or `moved <surfaces>`
    without serving phases.
+
+A run with a run record takes the verdict of the record instead (see Run records).
 
 When the last deploy reads `deployed` and a serving target reports a problem, a warning says so.
 What the target runs wins. When a serving job failed in a run newer than its `SERVING` row, a
@@ -69,6 +75,7 @@ Section `[deploy]` of `.agents/harness.toml`. Every key has a default.
 | `records` | `""` | A folder of workstation deploy records, JSON or JSON lines. It is read in this checkout and in the main checkout. An absolute path names one folder. |
 | `recordDigest` | `digest` | The dotted key of the digest in a record, for example `digests.app`. |
 | `recordVersion` | `""` | The dotted key of a version in a record, for example `buildNumber`. It fills in the version of a record whose commit gives none, for example a commit that this checkout does not hold. Empty reads none. |
+| `runsCommand` | `[]` | An argument list that prints the run records of the deploy run store, for example `["npx", "--no-install", "lw", "deploy", "runs"]`. The command gets `--json` and runs in the project root. Another type fails and names the key. Empty runs no command. See below. |
 | `targets.<name>` | none | One serving target. See below. |
 | `logPhases.<job>` | none | Banner patterns that split the log of a one-job phase into phases under `--steps`, as a list or as a table. See below. |
 | `logSummary.<job>` | none | The pattern of the line that sums up the log of a one-job phase, for example `'^== rollout: (.*)$'`. The current view prints its first group under the run header as `<job>: <text>`. It reads the log without `--steps` too. |
@@ -116,6 +123,32 @@ A record file holds one record (`.json`) or one record per line (`.jsonl`).
 | Release record | `id`, `image`, `digest`, `at`, `status` (`applied` or `stopped`), `rollback` | `deployed` for `applied`, else `failed`. |
 
 A record without `environment` belongs to the environment that its file stem names.
+
+### Run records
+
+`runsCommand` reads the run store of `lw deploy run`, which CI and every workstation write to. The
+command prints a JSON array of run records: `run`, `environment`, `commit`, `host`, `result`,
+`apply`, `startedAt`, `heartbeatAt`, `finishedAt`, `steps`, `releases`, `ci` and `verdict`. Each
+step has `name`, `kind`, `state`, `ms`, and an optional `summary` and `error`.
+
+| Record | Prints as |
+|---|---|
+| `ci.runId` equals a GitHub run id | One entry. The GitHub run gives the run id, the title and the link (`ci.url`). The record gives the verdict, the phase rows (one per step) and a `<step>: <text>` line for each step summary and error. |
+| No `ci`, or a run id that the run list lacks | Its own entry: the run id of the record, and the title `workstation deploy on <host>` or `CI deploy, run <id>`. |
+
+A GitHub run with no record prints as without the command. A queued CI run has no record yet.
+
+| Record verdict | Verdict |
+|---|---|
+| `running` | `running at <step>`: the step that runs, else the next queued step. |
+| `lost` | `lost at <step>, last heartbeat <time>`. The run stopped writing its heartbeat, for example on a closed laptop. |
+| `failed` | `failed at <step>`, with the error of the step under the run header. |
+| `ok` | `deployed`, or `nothing to deploy` when every step reads `unchanged` or `skipped`. |
+
+A command that fails, prints no JSON or prints a bad record gives one `problem:` line with the
+exit code and the first error line. The rest of the view still prints. With the default
+`ci.workflows` and no `deploy.yml`, a project with `runsCommand` still prints its run records.
+`records` keeps working beside `runsCommand`.
 
 ### Targets
 

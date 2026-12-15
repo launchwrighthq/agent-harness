@@ -54,6 +54,7 @@ from agent_harness.deploy.records import (
     record_entry,
     record_folders,
 )
+from agent_harness.deploy.runs import LiveRun, live_entry, read_live, runs_command
 from agent_harness.deploy.serving import (
     READ_TIMEOUT,
     CommitVersion,
@@ -217,6 +218,12 @@ class Context:
     summaries: Mapping[str, re.Pattern[str]] = field(default_factory=dict)
     # Job id to its log, or None for a log that could not be read. Each log is read once.
     logs: dict[int, str | None] = field(default_factory=dict)
+    # The records of `deploy.runsCommand`, and the problem line of a command that failed.
+    live: Sequence[LiveRun] = ()
+    live_problems: list[str] = field(default_factory=list)
+
+    def live_of_ci(self) -> dict[str, LiveRun]:
+        return {record.ci_run: record for record in self.live if record.ci_run}
 
 
 def workflows(section: Mapping[str, Any]) -> list[str]:
@@ -280,12 +287,16 @@ def fetch_jobs(ctx: Context, runs: Sequence[Run]) -> list[Entry]:
         return []
     with ThreadPoolExecutor(max_workers=FETCH_LANES) as pool:
         jobs = list(pool.map(lambda run: github.jobs(run.id), runs))
-    return [Entry(run, tuple(found)) for run, found in zip(runs, jobs, strict=True)]
+    live = ctx.live_of_ci()
+    return [
+        Entry(run, tuple(found), live=live.get(run.id))
+        for run, found in zip(runs, jobs, strict=True)
+    ]
 
 
 def counts(entry: Entry, pm: PhaseMap) -> bool:
     """Whether an entry is a deploy: a record, or a run where a phase that moves ran."""
-    if entry.record is not None and not entry.record.jobs:
+    if entry.live is not None or (entry.record is not None and not entry.record.jobs):
         return True
     if not pm.moves:
         return True
@@ -293,6 +304,8 @@ def counts(entry: Entry, pm: PhaseMap) -> bool:
 
 
 def serves(entry: Entry, job: str, pm: PhaseMap) -> bool:
+    if entry.live is not None and not entry.jobs:
+        return entry.live.verdict == "ok" and entry.live.apply
     rec = entry.record
     if rec is not None and not rec.jobs:
         return rec.status in APPLIED
@@ -312,10 +325,21 @@ def scan(ctx: Context, runs: Sequence[Run]) -> list[Entry]:
     return found
 
 
-def merge(entries: Iterable[Entry], records: Iterable[Record]) -> list[Entry]:
-    out = [*entries, *(record_entry(r) for r in records)]
+def merge(
+    entries: Iterable[Entry], records: Iterable[Record], live: Iterable[LiveRun] = ()
+) -> list[Entry]:
+    out = [*entries, *(record_entry(r) for r in records), *(live_entry(r) for r in live)]
     out.sort(key=lambda e: e.run.created.isoformat() if e.run.created else "", reverse=True)
     return out
+
+
+def live_of(env: Environment, runs: Sequence[Run], ctx: Context) -> list[LiveRun]:
+    """The records of `env` that no GitHub run of `env` takes."""
+    known = {run.id for run in runs}
+    free = [record for record in ctx.live if record.ci_run not in known]
+    if not any(e.rules for e in ctx.envs):
+        return free
+    return [record for record in free if record.environment == env.name]
 
 
 def iso(at: datetime | None) -> str | None:
@@ -344,6 +368,8 @@ def entry_view(ctx: Context, entry: Entry) -> dict[str, Any]:
         "surfaces": surfaces(entry.jobs, ctx.pm),
         "record": entry.record.file if entry.record else None,
         "releaseId": entry.record.id if entry.record and entry.record.id else None,
+        "host": (entry.live.host or None) if entry.live else None,
+        "url": (entry.live.url or None) if entry.live else None,
     }
 
 
@@ -361,9 +387,10 @@ def job_log(ctx: Context, name: str, job: Job, problems: list[str]) -> str | Non
 
 
 def log_summaries(ctx: Context, entry: Entry, problems: list[str]) -> list[dict[str, str]]:
-    """The summary line of each job of `deploy.logSummary` that ran as one finished job."""
+    """The summary and error of each step of a run record, then the summary line of each job
+    of `deploy.logSummary` that ran as one finished job."""
     groups = dict(grouped(entry.jobs, ctx.pm.prefix))
-    out: list[dict[str, str]] = []
+    out: list[dict[str, str]] = entry.live.notes() if entry.live is not None else []
     for name, pattern in ctx.summaries.items():
         jobs = groups.get(name, [])
         if len(jobs) != 1 or jobs[0].status != "completed":
@@ -376,6 +403,9 @@ def log_summaries(ctx: Context, entry: Entry, problems: list[str]) -> list[dict[
 
 
 def phase_rows(ctx: Context, entry: Entry, problems: list[str]) -> list[Row]:
+    """The phases of a run. A run record gives its steps in place of the jobs of its run."""
+    if entry.live is not None:
+        return [Row(step.name, step.state, step.seconds) for step in entry.live.steps]
     rows: list[Row] = []
     for name, jobs in grouped(entry.jobs, ctx.pm.prefix):
         fan = f"  ({len(jobs)} jobs, wall clock)" if len(jobs) > 1 else ""
@@ -454,7 +484,7 @@ def current_view(
     readings: Sequence[Reading],
 ) -> dict[str, Any]:
     mine = [run for run in runs if run_matches(env, run)]
-    entries = merge(scan(ctx, mine), records_of(env, records, ctx))
+    entries = merge(scan(ctx, mine), records_of(env, records, ctx), live_of(env, mine, ctx))
     view: dict[str, Any] = {
         "environment": env.name,
         "scanned": len(entries),
@@ -464,7 +494,7 @@ def current_view(
         "phases": [],
         "targets": [reading_view(r) for r in targets_of(env, readings, ctx)],
         "warnings": [],
-        "problems": [],
+        "problems": list(ctx.live_problems),
         "cautions": [],
         "versionFailures": [],
     }
@@ -529,7 +559,8 @@ def history_view(
     since = ctx.now - timedelta(hours=hours)
     mine = [r for r in runs if run_matches(env, r) and (r.created or ctx.now) >= since]
     local = [r for r in records_of(env, records, ctx) if (r.started or ctx.now) >= since]
-    entries = merge(fetch_jobs(ctx, mine), local)
+    live = [r for r in live_of(env, mine, ctx) if (r.started or ctx.now) >= since]
+    entries = merge(fetch_jobs(ctx, mine), local, live)
     rows = [entry_view(ctx, e) for e in entries]
     return {
         "environment": env.name,
@@ -541,6 +572,7 @@ def history_view(
         # The window reaches the oldest run that the run list gave, so older runs may exist.
         "capped": len(runs) >= RUN_LIST_LIMIT and bool(mine) and mine[-1] is runs[-1],
         "targets": [reading_view(r) for r in targets_of(env, readings, ctx)],
+        "problems": list(ctx.live_problems),
     }
 
 
@@ -626,6 +658,11 @@ def print_waiting(out: TextIO, waiting: Sequence[Mapping[str, Any]]) -> None:
         )
 
 
+def print_problems(out: TextIO, problems: Sequence[str]) -> None:
+    for problem in problems:
+        print(f"  problem: {problem}", file=out)
+
+
 def print_current(out: TextIO, view: Mapping[str, Any]) -> None:
     print(view["environment"], file=out)
     latest = view["latest"]
@@ -637,6 +674,7 @@ def print_current(out: TextIO, view: Mapping[str, Any]) -> None:
             why = f": {tally(idle)}" if idle else ""
             print(f"  none of the last {view['scanned']} runs moved anything{why}.", file=out)
         print_waiting(out, view["waiting"])
+        print_problems(out, view["problems"])
         print(file=out)
         print_targets(out, view["targets"])
         return
@@ -648,6 +686,8 @@ def print_current(out: TextIO, view: Mapping[str, Any]) -> None:
     head += f"  commit {short_sha(latest['commit'])}  version {latest['version'] or '-'}"
     print(head, file=out)
     print(f"  {latest['title']}", file=out)
+    if latest["url"]:
+        print(f"  {latest['url']}", file=out)
     for item in latest["summaries"]:
         print(f"  {item['job']}: {item['text']}", file=out)
     times = f"  started {stamp(latest['started'])} UTC   total {span(latest['seconds'])}"
@@ -689,8 +729,7 @@ def print_current(out: TextIO, view: Mapping[str, Any]) -> None:
             data.append([label, row["status"], span(row["seconds"])])
         table(out, ["PHASE", "STATUS", "DURATION"], data, "llr")
         print(file=out)
-    for problem in view["problems"]:
-        print(f"  problem: {problem}", file=out)
+    print_problems(out, view["problems"])
     for warning in view["warnings"]:
         print(f"  warning: {warning}", file=out)
     for caution in view["cautions"]:
@@ -730,6 +769,7 @@ def print_history(out: TextIO, view: Mapping[str, Any]) -> None:
                 f"  the run list stops at {RUN_LIST_LIMIT} runs, so the window may reach further.",
                 file=out,
             )
+    print_problems(out, view["problems"])
     print(file=out)
     print_targets(out, view["targets"])
 
@@ -797,6 +837,14 @@ def build_context(
     )
 
 
+def print_notice(out: TextIO, notice: NoDeployWorkflow, hours: int | None, as_json: bool) -> None:
+    if as_json:
+        kind = "current" if hours is None else "history"
+        print(json.dumps({"view": kind, "environments": [], "notice": str(notice)}), file=out)
+    else:
+        print(notice, file=out)
+
+
 def report(
     argv: list[str],
     root: Path,
@@ -816,15 +864,16 @@ def report(
         if not chosen:
             known = ", ".join(e.name for e in ctx.envs if e.rules) or "none"
             raise HarnessError(f"--env {args.env} is not in deploy.environments (known: {known})")
+    command = runs_command(ctx.section)
     try:
         runs = all_runs(ctx)
     except NoDeployWorkflow as notice:
-        if args.json:
-            kind = "current" if hours is None else "history"
-            print(json.dumps({"view": kind, "environments": [], "notice": str(notice)}), file=out)
-        else:
-            print(notice, file=out)
-        return 0
+        if not command:
+            print_notice(out, notice, hours, args.json)
+            return 0
+        # A project that deploys from workstations only has a runs command and no workflow.
+        runs = []
+    ctx.live, ctx.live_problems = read_live(command, root, ctx.run)
     folder = ctx.section.get("records") or ""
     if not isinstance(folder, str):
         raise HarnessError("deploy.records must be a folder path")

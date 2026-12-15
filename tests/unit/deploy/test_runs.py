@@ -1,0 +1,131 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_harness import HarnessError
+from agent_harness.deploy.runs import live_entry, parse_live, read_live, runs_command
+from agent_harness.deploy.serving import Done
+
+
+def record(**fields: Any) -> dict[str, Any]:
+    return {
+        "run": "r-20261112-1700-a1b2",
+        "environment": "production",
+        "commit": "f6" * 20,
+        "host": "laptop-7",
+        "result": "running",
+        "apply": True,
+        "startedAt": "2026-11-12T17:00:00Z",
+        "heartbeatAt": "2026-11-12T17:05:10Z",
+        "steps": [
+            {"name": "image", "kind": "build", "state": "changed", "ms": 61000},
+            {"name": "schema", "kind": "migrate", "state": "queued", "ms": 0},
+            {"name": "nodes", "kind": "kamal", "state": "queued", "ms": 0},
+        ],
+        "releases": {},
+        **fields,
+    }
+
+
+def phrase(**fields: Any) -> str:
+    (live,) = parse_live([record(**fields)])
+    return live.phrase()
+
+
+def test_names_the_next_queued_step_of_a_run_between_two_steps() -> None:
+    assert phrase(verdict="running") == "running at schema"
+
+
+def test_names_the_running_step_of_a_running_record() -> None:
+    steps = record()["steps"]
+    steps[1]["state"] = "running"
+
+    assert phrase(verdict="running", steps=steps) == "running at schema"
+
+
+def test_names_the_step_and_the_heartbeat_of_a_lost_run() -> None:
+    assert phrase(verdict="lost") == "lost at schema, last heartbeat 2026-11-12 17:05:10 UTC"
+
+
+def test_names_the_failed_step_and_keeps_its_error_as_a_note() -> None:
+    steps = record()["steps"]
+    steps[1] = {**steps[1], "state": "failed", "ms": 4200, "error": "deploy.step: lock held"}
+    (live,) = parse_live([record(result="failed", verdict="failed", steps=steps)])
+
+    assert live.phrase() == "failed at schema"
+    assert live.notes() == [{"job": "schema", "text": "deploy.step: lock held"}]
+    assert [s.seconds for s in live.steps] == [61, 4, None]
+
+
+@pytest.mark.parametrize(
+    ("states", "said"),
+    [(["changed", "unchanged"], "deployed"), (["unchanged", "skipped"], "nothing to deploy")],
+)
+def test_reads_an_ok_apply_run_by_its_step_states(states: list[str], said: str) -> None:
+    steps = [{"name": f"s{i}", "kind": "k", "state": s, "ms": 10} for i, s in enumerate(states)]
+
+    assert phrase(result="ok", verdict="ok", steps=steps) == said
+
+
+def test_takes_the_result_when_the_record_has_no_verdict() -> None:
+    assert phrase(result="failed", steps=[]) == "failed, no step says where"
+
+
+def test_prints_a_record_with_no_ci_run_as_a_workstation_run_on_its_host() -> None:
+    (live,) = parse_live([record(verdict="lost")])
+
+    entry = live_entry(live)
+
+    assert (entry.run.id, entry.run.title) == (
+        "r-20261112-1700-a1b2",
+        "workstation deploy on laptop-7",
+    )
+    assert (entry.run.status, entry.run.conclusion) == ("completed", "lost")
+    assert entry.run.updated == live.heartbeat
+
+
+def test_refuses_a_runs_command_that_is_not_an_argument_list() -> None:
+    with pytest.raises(HarnessError, match=r"deploy\.runsCommand must be a list of strings"):
+        runs_command({"runsCommand": "lw deploy runs"})
+
+
+def test_runs_the_command_with_json_in_the_project_root(tmp_path: Path) -> None:
+    calls: list[tuple[list[str], Path]] = []
+
+    def run(argv: list[str], cwd: Path, seconds: float) -> Done:
+        calls.append((argv, cwd))
+        return Done(0, json.dumps([record(verdict="running")]), "")
+
+    found, problems = read_live(["lw", "deploy", "runs"], tmp_path, run)
+
+    assert calls == [(["lw", "deploy", "runs", "--json"], tmp_path)]
+    assert ([r.run for r in found], problems) == (["r-20261112-1700-a1b2"], [])
+
+
+def test_gives_one_problem_line_with_the_exit_code_and_the_first_error_line(
+    tmp_path: Path,
+) -> None:
+    def run(argv: list[str], cwd: Path, seconds: float) -> Done:
+        return Done(1, "", "\nlw: deploy.run.store: origin is unreachable\nat line 2\n")
+
+    found, problems = read_live(["lw", "deploy", "runs"], tmp_path, run)
+
+    assert found == []
+    assert problems == [
+        "the runs command `lw deploy runs --json` exited 1: "
+        "lw: deploy.run.store: origin is unreachable"
+    ]
+
+
+def test_gives_a_problem_line_for_output_that_is_not_a_record_array(tmp_path: Path) -> None:
+    def run(argv: list[str], cwd: Path, seconds: float) -> Done:
+        return Done(0, json.dumps({"runs": []}), "")
+
+    _, problems = read_live(["lw", "deploy", "runs"], tmp_path, run)
+
+    assert problems == [
+        "the runs command `lw deploy runs --json` printed a bad record: "
+        "the output is not a JSON array"
+    ]

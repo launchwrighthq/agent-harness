@@ -388,9 +388,7 @@ def test_prints_the_log_summary_line_under_the_run_header(tmp_path: Path) -> Non
 
     text = run_report(tmp_path, gh=gh)
 
-    assert (
-        "  deploy-production\n  rollout: production is on release r2\n"
-    ) in text
+    assert ("  deploy-production\n  rollout: production is on release r2\n") in text
 
 
 def write_job_record(root: Path, **fields: Any) -> None:
@@ -475,6 +473,7 @@ def test_registers_the_deploy_defaults(tmp_path: Path) -> None:
     }
     assert section["phases"] == {"moves": {}, "serving": {}, "noop": [], "deployed": []}
     assert (section["version"], section["records"], section["targets"]) == ("git-count", "", {})
+    assert section["runsCommand"] == []
 
 
 @pytest.mark.parametrize(("text", "hours"), [("24h", 24), ("7d", 168), ("72", 72)])
@@ -583,3 +582,204 @@ def test_names_a_served_commit_that_the_repository_does_not_hold(tmp_path: Path)
         "GET https://app.example.com/health: this checkout does not hold commit dddddddd: "
         "run git fetch"
     ]
+
+
+RUNS_CONFIG = FIVE_PHASE_CONFIG.replace(
+    "[deploy]", '[deploy]\nrunsCommand = ["lw", "deploy", "runs"]'
+)
+
+
+def run_record(**fields: Any) -> dict[str, Any]:
+    return {
+        "run": "r-20261112-1700-a1b2",
+        "environment": "production",
+        "commit": "f6" * 20,
+        "host": "laptop-7",
+        "result": "running",
+        "apply": True,
+        "startedAt": "2026-11-12T17:00:00Z",
+        "heartbeatAt": "2026-11-12T17:05:10Z",
+        "steps": [
+            {"name": "image", "kind": "build", "state": "changed", "ms": 61000},
+            {"name": "schema", "kind": "migrate", "state": "running", "ms": 0},
+            {"name": "nodes", "kind": "kamal", "state": "queued", "ms": 0},
+        ],
+        "releases": {},
+        "verdict": "running",
+        **fields,
+    }
+
+
+def report_with_runs(
+    root: Path,
+    records: list[dict[str, Any]],
+    *argv: str,
+    gh: FakeGh | None = None,
+    done: Done | None = None,
+) -> str:
+    out = io.StringIO()
+
+    def commands(args: list[str], cwd: Path, seconds: float) -> Done:
+        if args[:3] == ["lw", "deploy", "runs"]:
+            return done or Done(0, json.dumps(records), "")
+        return lw_status([])
+
+    assert report(list(argv), root, out, gh=gh or FakeGh(), run=commands, now=NOW) == 0
+    return out.getvalue()
+
+
+CI_FAILED = run_record(
+    startedAt="2026-11-12T15:01:00Z",
+    finishedAt="2026-11-12T15:06:00Z",
+    host="ci",
+    result="failed",
+    verdict="failed",
+    ci={
+        "provider": "github",
+        "runId": "19000000103",
+        "url": "https://github.com/example-org/example-app/actions/runs/19000000103",
+    },
+    steps=[
+        {"name": "image", "kind": "build", "state": "changed", "ms": 61000},
+        {"name": "schema", "kind": "migrate", "state": "failed", "ms": 4200, "error": "lock held"},
+        {"name": "nodes", "kind": "kamal", "state": "skipped", "ms": 0},
+    ],
+)
+
+
+def test_merges_a_run_record_into_the_github_run_of_its_ci_run_id(tmp_path: Path) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+
+    doc = json.loads(report_with_runs(tmp_path, [CI_FAILED], "--json"))
+
+    (env,) = doc["environments"]
+    latest = env["latest"]
+    assert (latest["run"], latest["verdict"], latest["url"]) == (
+        "19000000103",
+        "failed at schema",
+        "https://github.com/example-org/example-app/actions/runs/19000000103",
+    )
+    assert [(p["name"], p["status"], p["seconds"]) for p in env["phases"]] == [
+        ("image", "changed", 61),
+        ("schema", "failed", 4),
+        ("nodes", "skipped", 0),
+    ]
+    assert latest["summaries"] == [{"job": "schema", "text": "lock held"}]
+    assert env["scanned"] == 3
+
+
+def test_prints_the_link_and_the_error_of_a_merged_run(tmp_path: Path) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+
+    text = report_with_runs(tmp_path, [CI_FAILED])
+
+    assert (
+        "  deploy production\n"
+        "  https://github.com/example-org/example-app/actions/runs/19000000103\n"
+        "  schema: lock held\n"
+    ) in text
+    assert "  failed at schema. Moved: image\n" in text
+
+
+def test_prints_a_record_with_no_ci_run_as_a_workstation_run_with_its_host(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+
+    text = report_with_runs(tmp_path, [run_record()])
+
+    assert "  run r-20261112-1700-a1b2  in_progress  commit f6f6f6f6" in text
+    assert "  workstation deploy on laptop-7\n" in text
+    assert "  running at schema. Moved: nothing\n" in text
+    assert re.search(r"│ schema +│ running +│ +- │", text)
+
+
+def test_prints_a_record_whose_ci_run_is_not_a_run_of_the_environment_as_its_own_entry(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+    docs = {
+        "attempt": 1,
+        "conclusion": "success",
+        "createdAt": "2026-11-12T16:59:00Z",
+        "databaseId": 19000000104,
+        "displayTitle": "publish docs",
+        "headBranch": "main",
+        "headSha": "f6" * 20,
+        "status": "completed",
+        "workflowName": "docs",
+    }
+    record = run_record(host="ci", ci={"provider": "github", "runId": "19000000104"})
+
+    gh = FakeGh(add=(docs,))
+    current = json.loads(report_with_runs(tmp_path, [record], "--json", gh=gh))
+    history = json.loads(report_with_runs(tmp_path, [record], "--history", "2d", "--json", gh=gh))
+
+    latest = current["environments"][0]["latest"]
+    assert (latest["run"], latest["title"], latest["host"]) == (
+        "r-20261112-1700-a1b2",
+        "CI deploy, run 19000000104",
+        "ci",
+    )
+    assert [r["run"] for r in history["environments"][0]["runs"]] == [
+        "r-20261112-1700-a1b2",
+        "19000000103",
+        "19000000102",
+        "19000000101",
+    ]
+
+
+def test_prints_a_lost_run_with_its_step_and_last_heartbeat_in_the_history(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+    records = [run_record(verdict="lost"), CI_FAILED]
+
+    doc = json.loads(report_with_runs(tmp_path, records, "--history", "2d", "--json"))
+
+    rows = [(r["run"], r["verdict"], r["host"]) for r in doc["environments"][0]["runs"]]
+    assert rows == [
+        (
+            "r-20261112-1700-a1b2",
+            "lost at schema, last heartbeat 2026-11-12 17:05:10 UTC",
+            "laptop-7",
+        ),
+        ("19000000103", "failed at schema", "ci"),
+        ("19000000102", "nothing to deploy", None),
+        ("19000000101", "deployed", None),
+    ]
+
+
+def test_prints_a_failed_runs_command_as_one_problem_and_the_rest_of_the_view(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+    failed = Done(1, "", "lw: deploy.run.store: origin is unreachable\nmore\n")
+
+    text = report_with_runs(tmp_path, [], done=failed)
+
+    assert (
+        "  problem: the runs command `lw deploy runs --json` exited 1: "
+        "lw: deploy.run.store: origin is unreachable\n"
+    ) in text
+    assert "  failed at migrate. Moved: image\n" in text
+    assert "target production (read lw)" in text
+
+
+def test_reads_the_runs_command_when_the_default_deploy_workflow_is_missing(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, '[deploy]\nrunsCommand = ["lw", "deploy", "runs"]\n')
+    gh = FakeGh(failures={"run list": WORKFLOW_404})
+
+    text = report_with_runs(tmp_path, [run_record()], gh=gh)
+
+    assert "no deploy workflow configured" not in text
+    assert "  workstation deploy on laptop-7\n" in text
+
+
+def test_refuses_a_runs_command_that_is_a_string(tmp_path: Path) -> None:
+    write_config(tmp_path, FIVE_PHASE_CONFIG.replace("[deploy]", '[deploy]\nrunsCommand = "lw"'))
+
+    with pytest.raises(HarnessError, match=r"deploy\.runsCommand must be a list of strings"):
+        run_report(tmp_path)

@@ -42,6 +42,7 @@ The `[deploy]` section of `.agents/harness.toml` holds every fact. Print one val
 | `deploy.phases.noop` | Each job whose success can change nothing. |
 | `deploy.version` | `git-count`, `digest` or `command`: the version column. |
 | `deploy.records` | The folder of workstation deploy records. |
+| `deploy.runsCommand` | The command that prints the run records of `lw deploy run` as JSON, for example `["npx", "--no-install", "lw", "deploy", "runs"]`. |
 | `deploy.targets` | Each serving target and its read method: `lw`, `ssh-docker`, `http` or `command`. |
 
 An empty `deploy.phases.moves` gives the verdict `finished, no phase map`. Say that the config
@@ -77,6 +78,20 @@ lacks the phase map. Do not guess which jobs deploy.
 | `served <surfaces> only` | A serving phase succeeded, but none of `deploy.phases.deployed`. The main surface did not move. |
 | `failed, no job says where` | The run failed with no job, for example a cancel before the first job. |
 | `deployed (rollback to <id>)` | A workstation record of a rollback. |
+| `running at <step>` (run record) | `lw deploy run` is in that step, or waits for it as the next queued step. |
+| `lost at <step>, last heartbeat <time>` | The run stopped writing its heartbeat in that step: a killed process or a closed laptop. Its lock stays. |
+
+## Run records
+
+With `deploy.runsCommand` set, the command also reads the run records of `lw deploy run`, from CI
+and from every workstation. A record with a CI run id merges into that GitHub run: the record
+gives the verdict and one phase row per step, and the run gives its link. A record with no CI
+run prints as `workstation deploy on <host>`, with the run id of the record. A GitHub run with
+no record yet, such as a queued one, prints as before.
+
+A `problem: the runs command ... exited <code>: <line>` line means that the store did not answer.
+The CI runs and the targets still print. Report the line, and do not read the missing records as
+"no workstation deploy".
 
 ## Serving targets
 
@@ -139,7 +154,8 @@ task list for an `aws` target. It changes nothing.
 - A run and a record are history. Only the serving targets say what runs now.
 - A node that drifted after a green run still reads as deployed in the CI half. The serving half
   shows it.
-- A record is per machine. A workstation deploy from another machine does not show here.
+- A record of `deploy.records` is per machine. A workstation deploy from another machine shows
+  only through `deploy.runsCommand`.
 - The run list holds the newest 200 runs of each workflow. The history footer says when a window
   reaches past them.
 
