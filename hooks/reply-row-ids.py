@@ -3,8 +3,10 @@
 
     reply-row-ids.py Stop    the payload arrives on stdin
 
-`agent_harness.reply` reads the reply and finds the IDs. The test is one of shape, so a token
-that is no row ID can be a finding: a second Stop that flags the same tokens lets the turn end.
+`agent_harness.reply` reads the reply and finds the IDs by shape. `agent_harness.row_ids` keeps
+only the row IDs of the specs the session touched, less the tokens it writes as product names.
+With no transcript to judge by, the shape test stands alone. A second Stop that flags the same
+tokens lets the turn end.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_harness import hookio, reply  # noqa: E402
+from agent_harness import hookio, reply, row_ids  # noqa: E402
 
 HOOK = "reply-row-ids"
 RULE = (
@@ -32,10 +34,13 @@ def stop(payload: dict[str, Any]) -> int:
     cwd = payload.get("cwd")
     folder = Path(cwd if isinstance(cwd, str) and cwd else os.getcwd())
     text = reply.last_reply(payload)
-    found = reply.findings(text)
+    ids = None
+    if reply.flagged(text):
+        ids = row_ids.row_ids(payload.get("transcript_path"), folder, text)
+    found = reply.findings(text, ids)
     try:
         state = hookio.stop_state(HOOK, payload, folder)
-        if not hookio.holds_once(state, found, reply.flagged(text)):
+        if not hookio.holds_once(state, found, reply.flagged(text, ids)):
             return 0
     except (OSError, UnicodeError) as error:
         # Without a saved mark the hold could repeat, so the turn ends.

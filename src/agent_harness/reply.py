@@ -2,8 +2,8 @@
 
 `last_reply` reads the reply from a Stop payload. `findings` names each row ID that stands with no
 words, and each table cell that points at another row in place of its own text. The test is one
-of shape, so a token such as `S3` can be a finding too: the hook that calls it holds a turn once
-per `flagged` set.
+of shape, so a token such as `S3` can be a finding too. The hook passes the row IDs of the
+session's specs (`row_ids`) when it can, and holds a turn once per `flagged` set.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Collection
 from typing import Any
 
 # How much of the transcript's end `last_reply` reads when the payload carries no reply.
@@ -171,13 +172,24 @@ def _all_findings(text: str) -> list[Finding]:
     return out
 
 
-def flagged(text: str) -> list[str]:
+def _kept(text: str, ids: Collection[str] | None) -> list[Finding]:
+    """The findings of a reply. With `ids`, an ID-shaped token counts only when `ids` holds it.
+
+    A pointer finding names no ID, so it always counts.
+    """
+    every = _all_findings(text)
+    if ids is None:
+        return every
+    return [(token, line) for token, line in every if token == line or token in ids]
+
+
+def flagged(text: str, ids: Collection[str] | None = None) -> list[str]:
     """The tokens of every finding of a reply, sorted and each once."""
-    return sorted({token for token, _ in _all_findings(text)})
+    return sorted({token for token, _ in _kept(text, ids)})
 
 
-def findings(text: str) -> list[str]:
+def findings(text: str, ids: Collection[str] | None = None) -> list[str]:
     """What the row ID rule refuses in a reply, one line per ID and place, in reply order."""
-    unique = list(dict.fromkeys(line for _, line in _all_findings(text)))
+    unique = list(dict.fromkeys(line for _, line in _kept(text, ids)))
     extra = len(unique) - MAX_FINDINGS
     return unique if extra <= 0 else [*unique[:MAX_FINDINGS], f"and {extra} more"]
