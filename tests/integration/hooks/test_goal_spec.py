@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -78,7 +79,7 @@ def goal_file(root: Path) -> Path:
     return root / "state" / "goal-spec" / f"{SESSION}.json"
 
 
-def save_audit(root: Path, transcript: Path, *rows: dict[str, str]) -> None:
+def save_audit(root: Path, transcript: Path, *rows: dict[str, Any]) -> None:
     """An audit of the current trunk commit, backed by a spec-audit agent file."""
     meta = transcript.parent / SESSION / "subagents" / "agent-x.meta.json"
     meta.parent.mkdir(parents=True, exist_ok=True)
@@ -315,6 +316,10 @@ def test_status_counts_the_holds_of_a_stale_audit_on_its_own_budget(
     root: Path, transcript: Path, tmp_path: Path
 ) -> None:
     run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    (root / ".agents" / "harness.toml").write_text(
+        '[harness]\nbaseBranch = "trunk"\n\n[specs]\nauditDir = "state"\ncarryMaxCommits = 0\n',
+        encoding="utf-8",
+    )
     save_audit(root, transcript, row("R1", "done"))
     git(root, "commit", "--quiet", "--allow-empty", "-m", "peer landing")
     held = [stop(root, transcript).returncode for _ in range(2)]
@@ -327,3 +332,196 @@ def test_status_counts_the_holds_of_a_stale_audit_on_its_own_budget(
     assert held == [2, 2]
     assert "now: stale-audit\n" in shown.stdout
     assert "holds on this waiting set: 2 of 8\n" in shown.stdout
+
+
+APP = "src/app.py"
+
+
+def commit_app(root: Path, changed: dict[int, str] | None = None) -> str:
+    """Write the 30 lines of the app file, each line number its own text unless `changed` says
+    otherwise, commit them and give the trunk commit."""
+    text = [(changed or {}).get(number, f"line {number}") for number in range(1, 31)]
+    (root / "src").mkdir(exist_ok=True)
+    (root / APP).write_text("\n".join(text) + "\n", encoding="utf-8")
+    git(root, "add", APP)
+    git(root, "commit", "--quiet", "-m", "app")
+    return git(root, "rev-parse", "trunk")
+
+
+def commit_other(root: Path) -> None:
+    (root / "docs" / "other.md").write_text("other\n", encoding="utf-8")
+    git(root, "add", "docs/other.md")
+    git(root, "commit", "--quiet", "-m", "other")
+
+
+def cited(rid: str, read: str, *paths: str) -> dict[str, Any]:
+    return {"id": rid, "requirement": "r", "state": "done", "paths": list(paths), "read": read}
+
+
+def set_carry_cap(root: Path, commits: int) -> None:
+    (root / ".agents" / "harness.toml").write_text(
+        '[harness]\nbaseBranch = "trunk"\n\n[specs]\nauditDir = "state"\n'
+        f"carryMaxCommits = {commits}\n",
+        encoding="utf-8",
+    )
+
+
+def test_carries_an_audit_across_a_move_outside_every_footprint(
+    root: Path, transcript: Path
+) -> None:
+    read = commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", read, f"{APP}:10-20"))
+    commit_other(root)
+    commit_app(root, {3: "version 2"})
+
+    done = stop(root, transcript)
+
+    assert (done.returncode, done.stderr) == (0, "")
+    goal = json.loads(goal_file(root).read_text())
+    assert goal["status"] == "met"
+
+
+@pytest.mark.parametrize(
+    ("move", "said"),
+    [
+        (["commit-line-15"], f"{APP} line 15 changed"),
+        (["rm", "--quiet", APP], f"{APP} deleted"),
+        (["mv", APP, "src/main.py"], f"{APP} renamed"),
+    ],
+)
+def test_holds_the_rows_whose_footprint_a_move_changed(
+    root: Path, transcript: Path, move: list[str], said: str
+) -> None:
+    read = commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", read, f"{APP}:10-20"), cited("R2", read, SPEC))
+    if move == ["commit-line-15"]:
+        commit_app(root, {15: "changed"})
+    else:
+        git(root, *move)
+        git(root, "commit", "--quiet", "-m", "move")
+
+    held = stop(root, transcript)
+
+    assert held.returncode == 2
+    assert held.stderr == (
+        "goal-spec: not done (rows-touched)\n"
+        f"{STEM}: trunk moved 1 commit since R1 was read\n"
+        f"  R1 (r): {said}\n"
+        f"Run /lw-spec-audit {STEM} --rows R1.\n"
+    )
+
+
+def test_a_partial_pass_over_the_touched_rows_refills_the_budget_then_meets(
+    root: Path, transcript: Path
+) -> None:
+    read = commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", read, f"{APP}:10-12"), cited("R2", read, f"{APP}:14"))
+    head = commit_app(root, {11: "changed", 14: "changed"})
+
+    both = stop(root, transcript)
+    save_audit(root, transcript, cited("R1", head, f"{APP}:10-12"), cited("R2", read, f"{APP}:14"))
+    one = stop(root, transcript)
+    progress = json.loads(goal_file(root).read_text())
+    save_audit(root, transcript, cited("R1", head, f"{APP}:10-12"), cited("R2", head, f"{APP}:14"))
+    done = stop(root, transcript)
+
+    assert [both.returncode, one.returncode, done.returncode] == [2, 2, 0]
+    assert one.stderr.startswith(f"goal-spec: not done (rows-touched)\n{STEM}: trunk moved")
+    assert progress["best"] == [f"{STEM}:R2"]
+    assert list(progress["spent"].values()) == [1]
+    assert json.loads(goal_file(root).read_text())["status"] == "met"
+
+
+def test_holds_a_stale_audit_when_the_move_changes_the_spec_file(
+    root: Path, transcript: Path
+) -> None:
+    read = commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", read, f"{APP}:10-20"))
+    with (root / SPEC).open("a", encoding="utf-8") as spec:
+        spec.write("\nA new paragraph.\n")
+    git(root, "commit", "--quiet", "-am", "spec")
+
+    held = stop(root, transcript)
+
+    assert held.returncode == 2
+    assert held.stderr.startswith(
+        f"goal-spec: not done (stale-audit)\n{STEM}: the audit read trunk at {read[:9]}, "
+        "and the spec has a newer commit in its own repository\n"
+    )
+
+
+def test_holds_a_stale_audit_when_the_move_passes_the_commit_cap(
+    root: Path, transcript: Path
+) -> None:
+    read = commit_app(root)
+    set_carry_cap(root, 1)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", read, f"{APP}:10-20"))
+    commit_other(root)
+    head = commit_app(root, {3: "version 2"})
+
+    held = stop(root, transcript)
+
+    assert held.returncode == 2
+    assert held.stderr.startswith(
+        f"goal-spec: not done (stale-audit)\n{STEM}: the audit read trunk at {read[:9]}, "
+        f"trunk is {head[:9]}\n"
+    )
+
+
+def test_holds_a_stale_audit_when_git_does_not_know_a_read_commit(
+    root: Path, transcript: Path
+) -> None:
+    commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", "f" * 40, f"{APP}:10-20"))
+
+    held = stop(root, transcript)
+
+    assert held.returncode == 2
+    assert held.stderr.startswith("goal-spec: not done (stale-audit)\n")
+
+
+def test_carries_an_old_audit_on_its_evidence_paths_and_holds_a_row_with_none(
+    root: Path, transcript: Path
+) -> None:
+    commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    by_file = {"id": "R1", "requirement": "r", "state": "done", "evidence": f"{APP}:12 does it"}
+    by_word = {"id": "R2", "requirement": "r", "state": "done", "evidence": "the tests pass"}
+    save_audit(root, transcript, by_file, by_word)
+    commit_other(root)
+
+    held = stop(root, transcript)
+
+    assert held.returncode == 2
+    assert held.stderr == (
+        "goal-spec: not done (rows-touched)\n"
+        f"{STEM}: trunk moved 1 commit since R2 was read\n"
+        "  R2 (r): the evidence cites no file\n"
+        f"Run /lw-spec-audit {STEM} --rows R2.\n"
+    )
+
+
+def test_status_shows_a_carried_audit_and_a_touched_one(
+    root: Path, transcript: Path, tmp_path: Path
+) -> None:
+    read = commit_app(root)
+    run(root, [str(HOOK), "start", "--session", SESSION, SPEC])
+    save_audit(root, transcript, cited("R1", read, f"{APP}:10-20"))
+    status = [str(HOOK), "status", "--session", SESSION, "--projects-root", str(tmp_path)]
+    commit_other(root)
+    head = git(root, "rev-parse", "trunk")
+
+    carried = run(root, status)
+    commit_app(root, {12: "changed"})
+    touched = run(root, status)
+
+    assert f"{STEM} audit: carried from {read[:9]} to {head[:9]}, 1 commit, no row touched\n" in (
+        carried.stdout
+    )
+    assert f"{STEM} audit: R1 touched by 1 file\n" in touched.stdout

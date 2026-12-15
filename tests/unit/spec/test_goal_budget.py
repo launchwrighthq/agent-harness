@@ -41,6 +41,11 @@ def open_rows(*ids: str) -> Verdict:
     return Verdict("open", {"a": list(ids)}, {}, {"a": f"open {', '.join(ids)}"}, "Build them.")
 
 
+def touched_rows(*ids: str) -> Verdict:
+    note = f"trunk moved 1 commit since {', '.join(ids)} were read"
+    return Verdict("rows-touched", {}, {}, {"a": note}, "Run them.", touched={"a": list(ids)})
+
+
 def asked(*ids: str) -> Verdict:
     return Verdict("blocked-asked", {}, {"a": list(ids)}, {"a": "blocked"}, "Asked.")
 
@@ -86,6 +91,18 @@ def test_a_smaller_waiting_set_refills_the_budget_and_holds() -> None:
     assert message is not None
     assert message.startswith("goal-spec: not done (open)\na: open R1")
     assert goal["best"] == ["a:R1"]
+    assert goal["progress_at"] == NOW.isoformat(timespec="seconds")
+    assert list(goal["spent"].values()) == [1]
+
+
+def test_a_partial_pass_that_closes_a_touched_row_refills_the_budget() -> None:
+    goal = make_goal()
+    stop_until_released(goal, [touched_rows("R1", "R2")])
+
+    code, _ = decide(goal, touched_rows("R2"), worked, NOW)
+
+    assert code == 2
+    assert goal["best"] == ["a:R2"]
     assert goal["progress_at"] == NOW.isoformat(timespec="seconds")
     assert list(goal["spent"].values()) == [1]
 
