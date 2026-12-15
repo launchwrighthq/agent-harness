@@ -64,7 +64,8 @@ def _figure(draw: _Draw, shot: Shot, code: str | None) -> str:
     viewport = _viewport(draw, shot, path, code)
     label = f"{frame.name} {frame.width} x {frame.height}"
     return (
-        f'<figure class="dv-frame dv-frame-{frame.name}">{_chrome(draw, frame, viewport)}'
+        f'<figure class="dv-frame dv-frame-{frame.name}" data-w="{frame.width}" '
+        f'data-h="{frame.height}">{_chrome(draw, frame, viewport)}'
         f"<figcaption>{esc(label)}</figcaption></figure>"
     )
 
@@ -145,8 +146,9 @@ _DARK = (
 )
 
 CSS = """
-.dv-block{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;--dv-head-sub:#8a9299;
-  --dv-head-link:#3390ec;--dv-head-rule:#e6edeb;margin:0 0 1.6rem}
+.dv-block,.dv-zoom{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;
+  --dv-head-sub:#8a9299;--dv-head-link:#3390ec;--dv-head-rule:#e6edeb}
+.dv-block{margin:0 0 1.6rem}
 .dv-head{display:flex;align-items:center;gap:1rem;margin:0 0 .9rem;
   padding:.35rem .5rem .35rem .9rem;background:var(--sunk);border:1px solid var(--rule-soft);
   border-radius:6px}
@@ -196,10 +198,13 @@ article > .dv-block{max-width:min(100%,58rem)}
   background:var(--sunk)}
 .dv-missing .missing-asset{margin:0}
 @media print{.dv-viewport{overflow:hidden}}
+.dv-frame > :first-child{cursor:zoom-in}
+.dv-zoom .stage > *{flex:none;margin:auto;cursor:zoom-in}
+.dv-zoom.is-zoomed .stage > *{cursor:zoom-out}
 """ + (
     "@media (prefers-color-scheme:dark){"
-    + f':root:not([data-theme="light"]) .dv-block{{{_DARK}}}}}\n'
-    + f':root[data-theme="dark"] .dv-block{{{_DARK}}}\n'
+    + f':root:not([data-theme="light"]) :is(.dv-block,.dv-zoom){{{_DARK}}}}}\n'
+    + f':root[data-theme="dark"] :is(.dv-block,.dv-zoom){{{_DARK}}}\n'
 )
 
 SCRIPT = """
@@ -222,5 +227,68 @@ SCRIPT = """
     addEventListener('resize', all);
     all();
   }
+  zoom(fit);
+
+function zoom(fit){
+  // The page's gallery classes: a click fits the frame to the window, a second click shows the
+  // real viewport size. The copy in the gallery keeps the iframe without pointer input.
+  var frames = document.querySelectorAll('.dv-frame');
+  if (!frames.length) return;
+  var box = document.createElement('div');
+  box.className = 'gallery dv-zoom';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.innerHTML = '<div class="stage"></div><div class="bar"><span class="alt"></span></div>' +
+    '<button type="button" class="close" aria-label="Close">&#x2715;</button>';
+  document.body.appendChild(box);
+  var stage = box.querySelector('.stage'), alt = box.querySelector('.alt');
+  var from = null, copy = null;
+  function size(){
+    var w = +from.dataset.w, h = +from.dataset.h;
+    var shell = from.firstElementChild, view = shell.querySelector('.dv-viewport');
+    var ew = shell.offsetWidth - view.clientWidth, eh = shell.offsetHeight - view.offsetHeight;
+    var cs = getComputedStyle(stage);
+    var sw = stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    var sh = stage.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    var k = box.classList.contains('is-zoomed') ? 1 : Math.min(1, (sw - ew) / w, (sh - eh) / h);
+    copy.style.width = (ew + w * k) + 'px';
+    copy.style.maxWidth = 'none';
+    var v = copy.querySelector('.dv-fit');
+    if (v) fit(v);
+  }
+  function open(frame){
+    from = frame;
+    copy = frame.firstElementChild.cloneNode(true);
+    stage.replaceChildren(copy);
+    var cap = frame.querySelector('figcaption'), f = frame.querySelector('iframe, img, video');
+    alt.textContent = (cap ? cap.textContent : '') + (f ? '  ' + (f.title || f.alt || '') : '');
+    box.classList.remove('is-zoomed');
+    box.classList.add('is-open');
+    document.body.style.overflow = 'hidden';
+    size();
+  }
+  function close(){
+    box.classList.remove('is-open');
+    stage.replaceChildren();
+    document.body.style.overflow = '';
+  }
+  frames.forEach(function(frame){
+    frame.firstElementChild.addEventListener('click', function(e){
+      if (e.target.closest('video, img')) return;
+      open(frame);
+    });
+  });
+  stage.addEventListener('click', function(e){
+    if (e.target === stage) { close(); return; }
+    if (e.target.closest('video, img')) return;
+    box.classList.toggle('is-zoomed');
+    size();
+  });
+  box.querySelector('.close').addEventListener('click', close);
+  addEventListener('resize', function(){ if (box.classList.contains('is-open')) size(); });
+  addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && box.classList.contains('is-open')) close();
+  });
+}
 })();
 """

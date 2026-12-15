@@ -64,3 +64,23 @@ def test_a_click_on_a_frame_reaches_the_page_and_not_the_frame(
     )
 
     assert hit != "IFRAME"
+
+
+def test_a_click_on_a_frame_zooms_it_and_a_second_click_shows_the_real_size(
+    open_site: Callable[..., Page],
+) -> None:
+    page = open_site(viewport={"width": 1280, "height": 800})
+    page.locator('[data-lw-pane="en"] .dv-frame-desktop .dv-browser').click()
+    box = page.locator(".dv-zoom")
+    expect(box).to_have_class("gallery dv-zoom is-open")
+    frame = box.locator(".stage iframe")
+    expect(frame).to_have_css("pointer-events", "none")
+    fitted = frame.evaluate("f => f.getBoundingClientRect().width")
+    assert 600 < fitted < 1280
+
+    box.locator(".stage > .dv-browser").click()
+    assert frame.evaluate("f => f.getBoundingClientRect().width") == 1440
+
+    page.keyboard.press("Escape")
+    expect(box).not_to_have_class("gallery dv-zoom is-open")
+    expect(box.locator(".stage > *")).to_have_count(0)
