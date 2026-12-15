@@ -136,7 +136,7 @@ def test_holds_the_turn_until_an_audit_shows_zero_open_rows(
     meta.write_text(json.dumps({"description": "spec-audit 2026-01-01-a"}), encoding="utf-8")
     rows = tmp_path / "rows.json"
     rows.write_text(
-        json.dumps([{"id": "R1", "requirement": "One", "state": "done", "evidence": "a.py"}]),
+        json.dumps([{**row("R1", "done"), "requirement": "One", "paths": [SPEC]}]),
         encoding="utf-8",
     )
     record = [str(LAUNCHER), "spec", "audit", "record", SPEC, "--rows", str(rows)]

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,9 @@ LAUNCHER = PACKAGE / "bin" / "ah"
 STEM = "2026-01-01-a"
 SPEC = f"docs/specs/{STEM}.md"
 SESSION = "s1"
-ROWS = [{"id": "R1", "requirement": "One", "state": "done", "evidence": "a.py"}]
+ROWS: list[dict[str, Any]] = [
+    {"id": "R1", "requirement": "One", "state": "done", "evidence": "a.py", "paths": ["a.py"]}
+]
 
 
 def git(root: Path, *args: str) -> str:
@@ -41,6 +44,7 @@ def root(tmp_path: Path) -> Path:
         "| R1 | One | Look | built |\n",
         encoding="utf-8",
     )
+    (repo / "a.py").write_text("one = 1\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "--quiet", "-m", "spec")
     return repo
@@ -63,7 +67,7 @@ def record(
     projects: Path,
     *extra: str,
     codex_home: Path | None = None,
-    given: list[dict[str, str]] = ROWS,
+    given: list[dict[str, Any]] = ROWS,
 ) -> subprocess.CompletedProcess[str]:
     rows = root.parent / "rows.json"
     rows.write_text(json.dumps(given), encoding="utf-8")
@@ -92,7 +96,7 @@ def test_records_rows_backed_by_an_auditor_of_this_session_and_stem(
 ) -> None:
     meta = meta_file(projects, f"spec-audit {STEM}")
 
-    done = record(root, projects, "--session", SESSION, "--auditor", str(meta))
+    done = record(root, projects, "--session", SESSION, "--auditor", str(meta), "--read", "trunk")
 
     assert done.returncode == 0, done.stderr
     assert done.stderr == ""
@@ -239,6 +243,198 @@ def test_refuses_rows_that_skip_a_done_means_id(root: Path, projects: Path) -> N
     assert saved(root) is None
 
 
+NO_PATHS = "ah spec audit: row R1 is done and lists no paths: name each file its evidence read, "
+NO_PATHS += "with :<line> or :<first>-<last> where the evidence cites lines\n"
+
+
+@pytest.mark.parametrize(
+    "given",
+    [[{k: v for k, v in ROWS[0].items() if k != "paths"}], [{**ROWS[0], "paths": []}]],
+)
+def test_refuses_a_done_row_without_paths(
+    root: Path, projects: Path, given: list[dict[str, Any]]
+) -> None:
+    done = record(root, projects, "--read", "trunk", given=given)
+
+    assert done.returncode == 2
+    assert done.stderr == NO_PATHS
+    assert saved(root) is None
+
+
+def test_refuses_a_done_row_path_that_the_footprint_parser_refuses(
+    root: Path, projects: Path
+) -> None:
+    given = [{**ROWS[0], "paths": ["a.py", "../b.py"]}]
+
+    done = record(root, projects, "--read", "trunk", given=given)
+
+    assert done.returncode == 2
+    assert done.stderr == (
+        "ah spec audit: row R1: the path '../b.py' is no relative file path with an optional "
+        ":line range\n"
+    )
+    assert saved(root) is None
+
+
+@pytest.mark.parametrize("path", ["b.py", "docs/specs"])
+def test_refuses_a_path_that_is_no_file_at_the_read_commit(
+    root: Path, projects: Path, path: str
+) -> None:
+    read = git(root, "rev-parse", "trunk")
+    (root / "b.py").write_text("two = 2\n", encoding="utf-8")
+    git(root, "add", "b.py")
+    git(root, "commit", "--quiet", "-m", "b")
+    given = [{**ROWS[0], "paths": ["a.py:1", path]}]
+
+    done = record(root, projects, "--read", read, given=given)
+
+    assert done.returncode == 2
+    assert done.stderr == f"ah spec audit: row R1: the path {path} is no file at {read[:9]}\n"
+    assert saved(root) is None
+
+
+def test_keeps_the_paths_of_a_row_that_is_not_done_unchecked(root: Path, projects: Path) -> None:
+    given = [{**ROWS[0], "state": "missing", "paths": ["/nowhere"]}]
+
+    done = record(root, projects, "--read", "trunk", given=given)
+
+    assert done.returncode == 0, done.stderr
+    assert (saved(root) or {})["rows"][0]["paths"] == ["/nowhere"]
+
+
+def test_stores_the_read_commit_as_the_head_and_on_each_row(root: Path, projects: Path) -> None:
+    read = git(root, "rev-parse", "trunk")
+    git(root, "commit", "--quiet", "--allow-empty", "-m", "a peer lands during the review")
+
+    done = record(root, projects, "--read", read[:7])
+
+    assert done.returncode == 0, done.stderr
+    audit = saved(root) or {}
+    assert audit["head"] == read
+    assert [row["read"] for row in audit["rows"]] == [read]
+    assert "no --read commit" not in done.stderr
+
+
+def test_warns_that_a_record_without_a_read_commit_claims_the_base_head(
+    root: Path, projects: Path
+) -> None:
+    head = git(root, "rev-parse", "trunk")
+
+    done = record(root, projects)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stderr.splitlines()[0] == (
+        f"ah spec audit: warning: no --read commit; the audit claims the base head {head[:9]}"
+    )
+    audit = saved(root) or {}
+    assert audit["head"] == head
+    assert [row["read"] for row in audit["rows"]] == [head]
+
+
+def test_refuses_a_read_commit_that_does_not_resolve(root: Path, projects: Path) -> None:
+    unknown = "0" * 40
+
+    done = record(root, projects, "--read", unknown)
+
+    assert done.returncode == 1
+    assert done.stderr == f"ah spec audit: the --read commit {unknown!r} does not resolve\n"
+    assert saved(root) is None
+
+
+def with_three_rows(root: Path) -> str:
+    (root / SPEC).write_text(
+        "# A\n\nDate: 2026-01-01\nStatus: in-progress\n\n## 5. Done means\n\n"
+        "| ID | Requirement | How to check it | Level |\n|---|---|---|---|\n"
+        "| R1 | One | Look | built |\n| R2 | Two | Look | built |\n| R3 | Three | Look | built |\n",
+        encoding="utf-8",
+    )
+    git(root, "commit", "--quiet", "-am", "three rows")
+    return git(root, "rev-parse", "trunk")
+
+
+def write_saved(root: Path, head: str, *rows: dict[str, Any]) -> dict[str, Any]:
+    """An audit as an older harness saved it: a row has no `read` unless the test gives one."""
+    audit = {
+        "spec": SPEC,
+        "stem": STEM,
+        "base": "trunk",
+        "head": head,
+        "level": "pushed",
+        "note": "a field that record does not know",
+        "audited_at": "2026-01-01T00:00:00+00:00",
+        "rows": list(rows),
+    }
+    path = root / "state" / "spec-audit" / f"{STEM}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(audit), encoding="utf-8")
+    return audit
+
+
+def make_row(rid: str, state: str = "done", **extra: Any) -> dict[str, Any]:
+    return {"id": rid, "requirement": rid, "state": state, "evidence": "a.py", **extra}
+
+
+def test_update_replaces_the_named_rows_and_keeps_the_others_with_their_read_commit(
+    root: Path, projects: Path
+) -> None:
+    first = git(root, "rev-parse", "trunk")
+    audited = with_three_rows(root)
+    old = write_saved(
+        root,
+        audited,
+        make_row("R1"),
+        make_row("R2", "missing"),
+        make_row("R3", paths=["a.py"], read=first),
+    )
+    (root / "a.py").write_text("one = 2\n", encoding="utf-8")
+    git(root, "commit", "--quiet", "-am", "R2 built")
+    read = git(root, "rev-parse", "trunk")
+    given = [make_row("R2", paths=["a.py:1"])]
+
+    done = record(root, projects, "--update", "R2", "--read", read, given=given)
+
+    assert done.returncode == 0, done.stderr
+    audit = saved(root) or {}
+    assert audit["rows"] == [
+        {**old["rows"][0], "read": audited},
+        {**given[0], "read": read},
+        old["rows"][2],
+    ]
+    assert audit["head"] == read
+    assert (audit["level"], audit["note"]) == ("pushed", old["note"])
+    assert audit["audited_at"] != old["audited_at"]
+
+
+def test_update_needs_a_saved_audit_of_the_spec(root: Path, projects: Path) -> None:
+    done = record(root, projects, "--update", "R1", "--read", "trunk")
+
+    assert done.returncode == 2
+    assert done.stderr == f"ah spec audit: --update needs a saved audit of {STEM}\n"
+    assert saved(root) is None
+
+
+def test_update_refuses_an_id_that_is_no_requirement_row(root: Path, projects: Path) -> None:
+    old = write_saved(root, git(root, "rev-parse", "trunk"), make_row("R1", paths=["a.py"]))
+    given = [make_row("R9", paths=["a.py"])]
+
+    done = record(root, projects, "--update", "R9", "--read", "trunk", given=given)
+
+    assert done.returncode == 2
+    assert done.stderr == "ah spec audit: --update names no requirement row of the spec: R9\n"
+    assert saved(root) == old
+
+
+def test_update_still_needs_a_row_for_each_done_means_id(root: Path, projects: Path) -> None:
+    old = write_saved(root, with_three_rows(root), make_row("R1"), make_row("R2", "missing"))
+    given = [make_row("R2", paths=["a.py"])]
+
+    done = record(root, projects, "--update", "R2", "--read", "trunk", given=given)
+
+    assert done.returncode == 2
+    assert done.stderr == "ah spec audit: the Done means rows have no audit row: R3\n"
+    assert saved(root) == old
+
+
 def with_qa_report(root: Path) -> None:
     (root / ".agents" / "harness.toml").write_text(
         '[harness]\nbaseBranch = "trunk"\n\n[specs]\nauditDir = "state"\n'
@@ -300,3 +496,24 @@ def test_leaves_a_qa_report_that_the_session_named_out_of_the_digest(
 
     assert done.returncode == 0, done.stderr
     assert [spec["stem"] for spec in json.loads(done.stdout)["specs"]] == [STEM]
+
+
+def test_digests_only_the_named_rows_under_the_base_line(root: Path) -> None:
+    head = with_three_rows(root)
+
+    done = digest(root, SPEC, "--rows", "R3,R1")
+
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert lines[0] == f"Base: trunk at {head}"
+    assert [line for line in lines if line.startswith("| R")] == [
+        "| R1 | One | Look | built |",
+        "| R3 | Three | Look | built |",
+    ]
+
+
+def test_refuses_to_digest_a_row_id_that_no_spec_holds(root: Path) -> None:
+    done = digest(root, SPEC, "--rows", "R1,R9")
+
+    assert done.returncode == 1
+    assert done.stderr == "ah spec audit: --rows names no requirement row: R9\n"
