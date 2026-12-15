@@ -377,3 +377,50 @@ def test_renders_every_changed_spec_when_the_transcript_holds_no_tool_call(
 
     assert "Rendered the spec" in done.stdout
     assert (root / "docs/specs/dist/2026-01-01-any.html").is_file()
+
+
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "spec-extensions"
+EXTENSIONS = '[specs]\nextensions = "spec-extensions"\n'
+CHAT = 'BLOCKS = {"telegram": lambda block: "<div class=\'chat\'></div>"}\n'
+MARKS = "\n```card\nOrders\nOne row.\n```\n\nPress :tag[new] and :nope[x].\n"
+
+
+def extensions(root: Path) -> None:
+    for module in FIXTURES.glob("*.py"):
+        write(root, f"spec-extensions/{module.name}", module.read_text(encoding="utf-8"))
+    write(root, "spec-extensions/chat.py", CHAT)
+    write(root, ".agents/harness.toml", EXTENSIONS)
+
+
+def test_renders_with_the_project_extensions_and_reports_each_note_and_warning(
+    root: Path,
+) -> None:
+    extensions(root)
+    source = write(root, "docs/specs/2026-01-01-ext.md", SPEC + MARKS)
+
+    done = post(root, source)
+
+    context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    link = f"file://{root}/docs/specs/dist/2026-01-01-ext.html"
+    note = "note: spec-extensions/chat.py replaces the built-in block kind 'telegram'"
+    assert context.startswith(f"Rendered the spec. Hand this back on a line of its own:\n{link}\n")
+    assert f"\n{note}\n" in context
+    assert f"\nwarning: {source}:15: no inline mark 'nope'" in context
+    page = (root / "docs/specs/dist/2026-01-01-ext.html").read_text(encoding="utf-8")
+    assert '<div class="fx-card"><b>Orders</b><p>One row.</p></div>' in page
+    assert '<span class="fx-tag">new</span>' in page
+
+
+def test_reports_a_project_extension_that_fails_to_import_as_a_refusal(root: Path) -> None:
+    write(root, ".agents/harness.toml", EXTENSIONS)
+    write(root, "spec-extensions/bad.py", "BLOCKS = {}\nraise ValueError('broken')\n")
+    source = write(root, "docs/specs/2026-01-01-bad-ext.md", SPEC)
+
+    done = post(root, source)
+
+    context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert context == (
+        "The spec did not render, so there is no page yet: "
+        f"{source}: spec-extensions/bad.py fails to import: ValueError: broken"
+    )
+    assert not (root / "docs/specs/dist/2026-01-01-bad-ext.html").exists()

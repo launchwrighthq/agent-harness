@@ -98,7 +98,7 @@ repos = ["../*", "private"]
 | Command | Behavior |
 |---|---|
 | `spec render [--strict] <file.md> [--out <dir>]` | Writes the page to the `out` folder of the source's spec folder, mirroring any `archive/` below it. `--out` names another folder, which must sit inside an `out` folder. It refuses a page that git tracks. It refuses an image whose file is missing, unless `specs.missingAssets` is `placeholder`. `--strict` refuses such an image in each mode, a board problem (see [Pictures that a board links](#pictures-that-a-board-links)) and each dialect warning (see [Refusals and warnings](#refusals-and-warnings)). Before the page it prints one `note:` line on stderr for each built-in part that a project part replaces. |
-| `spec compat --all \| <file.md> ...` | Renders each source with the frozen v0.8.4 parser and with the current engine, and prints each difference. See [Old specs and ah spec compat](#old-specs-and-ah-spec-compat). Exits 1 on a finding, 2 on a bad argument. |
+| `spec compat --all \| <file.md> ...` | Renders each source with the frozen v0.8.4 parser and with the current engine, and prints each lost word and refusal as a finding and each changed construct count as a `note:` line. See [Old specs and ah spec compat](#old-specs-and-ah-spec-compat). Exits 1 on a finding, 0 when only notes exist, 2 on a bad argument. |
 | `spec render [--strict] --all` | Renders every source of every spec folder and its archive. It follows `specs.missingAssets` and `--strict` like the render of one file. A `README.md` describes its folder, so it is no source, as in `census` and `check`. A refused source does not stop the rest: it prints one line that starts with the source and gives the reason, and the command then exits 1. |
 | `spec check` | Checks the tracked tree: a settled document outside the archive or an unsettled one inside it, a `superseded-by` path, every spec path in a file of `pointerFiles` outside an archive, and an asset that no document names and no board links. A spec folder on disk that holds no document is a finding too. Exits 1 on a finding. A spec folder with no folder on disk gets the line `no spec folder on disk: <folder>` and no finding. |
 | `spec census [--json]` | Counts the tracked documents of each folder by status. Lists a name in an active folder and its archive, a settled status with no evidence, and a document with no status. A spec folder with no folder on disk gets the line `no spec folder on disk: <folder>`, and `absent` in the JSON. |
@@ -158,18 +158,18 @@ Some CommonMark rules stay off, so that an old spec keeps its reading:
 | Headings by underline (`lheading`) | A `---` line under a paragraph line stays paragraph text. After a blank line, `---` is a rule. |
 | Character references (`entity`) | `&amp;` shows as typed. |
 
-Three rules of `spec/old_reading.py` keep a reading of v0.8.4 where CommonMark reads otherwise:
+Every other construct follows standard CommonMark, with one rule of `spec/old_reading.py`: a line
+`N. text` ends the paragraph above it for any number `N`, so a step list right under its lead-in
+line stays a list. CommonMark lets only `1.` interrupt a paragraph. The engine copies no
+misreading of the v0.8.4 renderer:
 
-- A line `N. text` ends the paragraph above it for any number `N`. CommonMark lets only `1.`
-  interrupt a paragraph.
-- A table renders only outside a list item and a blockquote. Inside one, its rows stay text. So
-  a table cannot sit in a list item.
-- A backtick fence ends at the first line that starts with three backticks, whatever the length
-  of the fence and whatever follows them. So a backtick fence cannot show a backtick fence inside
-  it. A tilde fence keeps the CommonMark rule: a `~~~~markdown` fence can hold backtick fences.
+- A table renders inside a list item and inside a blockquote too.
+- A fence ends only at a closing fence of the same character, at least as long as the opening
+  fence. A four-backtick fence can show a three-backtick fence inside it.
+- A blockquote holds its own paragraphs, lists, headings and code blocks.
 
-A blockquote renders as one paragraph of its lines without the `>` mark, so a quoted list or a
-quoted heading stays text.
+`ah spec compat` shows each old spec where this reading changes a count. See
+[Old specs and ah spec compat](#old-specs-and-ah-spec-compat).
 
 These refusals stay, with the same messages: an inline `data:` image, an image outside
 `assets/`, a missing asset under `specs.missingAssets = "refuse"`, a link with a scheme other
@@ -202,19 +202,23 @@ python3 .claude/agent-harness/bin/ah spec compat docs/specs/2026-01-01-orders-de
 
 It renders each source twice: with the frozen v0.8.4 parser, and with the current engine and the
 project extensions. It follows `specs.missingAssets` and never runs strict. `--all` takes every
-source of every spec folder and its archive. Each finding is one line:
+source of every spec folder and its archive. A finding is a lost word or a refusal. A note is a
+changed count, which the CommonMark reading can change for a good reason. Each finding and each
+note is one line:
 
-| Finding | Line |
-|---|---|
-| A word that only the v0.8.4 page shows. The word check is the one of `spec verify`. | `<file>: words only v0.8.4 shows: <word>, <word> and <n> more` |
-| A count that differs: `h2`, `h3`, `h4`, `table`, code blocks (`div.code`), `li` or `img`. | `<file>: <construct>: v0.8.4 writes <n>, the engine writes <m>` |
-| A refusal of the frozen parser. | `<file>: v0.8.4 refuses it: <message>` |
-| A refusal of the current engine. | `<file>: the engine refuses it: <message>` |
+| Kind | Cause | Line |
+|---|---|---|
+| Finding | A word that only the v0.8.4 page shows. The word check is the one of `spec verify`. | `<file>: words only v0.8.4 shows: <word>, <word> and <n> more` |
+| Finding | A refusal of the frozen parser. | `<file>: v0.8.4 refuses it: <message>` |
+| Finding | A refusal of the current engine. | `<file>: the engine refuses it: <message>` |
+| Note | A count that differs: `h2`, `h3`, `h4`, `table`, code blocks (`div.code`), `li` or `img`. A code group counts as one code block per tab. | `note: <file>: <construct> <n> -> <m>` |
 
-The last line is `compat: <n> findings in <m> of <k> specs`. The command exits 1 on any finding.
+The last line is `compat: <n> findings and <m> notes in <k> of <total> specs`. The command exits
+1 on any finding, and 0 when it prints only notes.
 
 - Run `ah spec compat --all` before a change of the renderer lands. Fix a finding in the engine,
-  never in the old spec.
+  never in the old spec. Read each note by hand: compare the two readings of the source, and fix
+  the engine when the v0.8.4 reading was the right one.
 - After a project moves its pin of agent-harness, run `ah spec compat --all` in that project. A
   finding there is a bug of the harness, and a patch release fixes it.
 - The frozen parser is `spec/compat_v084.py`. Only `ah spec compat` imports it, and
@@ -243,9 +247,9 @@ heading, a table cell, the standfirst, a chat message and a device caption.
 | `kbd` | `:kbd[Ctrl+C]` | A key cap. It takes no attribute. |
 | `badge` | `:badge[beta]{tone="warn"}` | A small chip. `tone` is `info`, `ok`, `warn` or `danger`, default `info`. |
 
-A known mark with an unknown attribute, or a `badge` with another tone, refuses the render. A
-mark with an unknown name, or with attributes that do not parse, prints a warning and renders as
-its source text.
+A known mark refuses the render when its attributes do not parse, when it has an unknown
+attribute, and when a `badge` has another tone. A mark with an unknown name prints a warning and
+renders its whole source as text, the `{...}` attributes included.
 
 ### Code blocks
 
@@ -260,7 +264,8 @@ The info string of a fence has up to three parts:
 An empty info string is `text`. The header row shows the title, else the label, else the word.
 Any other part on a code block, a second label or title included, prints a warning, stays in the
 header row and keeps the block. `--strict` refuses it. A built-in block kind refuses every part
-after its name.
+after its name. A project block kind gets the other parts in `Info.extra` with no warning, and
+reads them itself.
 
 The renderer colours code when it writes the page, so the colours need no script and print. Each
 token is a `<span class="tk-<kind>">`: `k` keyword, `s` string, `n` number, `c` comment, `f`
@@ -479,7 +484,7 @@ A module of the folder defines any of these members:
 |---|---|
 | `lines` | The body lines, without the fences. |
 | `line` | The source line of the opening fence. Body line `n` sits at source line `line + 1 + n`. |
-| `info` | The info string: `word`, `label`, `title` and `extra`. |
+| `info` | The info string: `word`, `label`, `title` and `extra`, the tuple of the other parts. A project kind reads `extra` itself, and the engine prints no warning for it. |
 | `assets` | `prefix`, the walk from the page to `assets/`. `check(path)`, why a file is missing, or None. `source(path)`, the `data:` source of a board, or None. `placeholder`, True when a missing file renders as a box. |
 | `inline(text)` | The HTML of one line of inline Markdown, with the marks and the link checks. |
 | `warn(message, line)` | A dialect warning. `--strict` turns it into a refusal. |
@@ -488,7 +493,8 @@ A `Mark` holds `name`, `content` (already rendered HTML), `attrs` and `line`. A 
 of the kinds of [Code blocks](#code-blocks), or another lower-case name, and the page writes it as
 `<span class="tk-<kind>">`. The kind `text` gets no span. A part raises
 `ExtensionError(message, line)` for bad input. The renderer prints `<file>:<line>: <message>` and
-writes no page.
+writes no page. Any other exception of a project part refuses the render too, with no
+traceback: `<file>:<line>: the <noun> '<name>' of <module> failed: <error type>: <error>`.
 
 ```python
 # docs/specs/extensions/cards.py
@@ -529,9 +535,10 @@ CSS = ".card{border:1px solid var(--rule);padding:.5rem}"
   difference stops the render and names the module, so a project lexer cannot change code text.
 - The renderer runs project code, as a board script does. `ah spec check` does not import the
   folder.
-- `ah spec render` and `ah spec compat` load the folder, so a project name that meets an old info
-  word shows in `ah spec compat`. The `render-spec` hook and `ah spec verify` render with the
-  built-in parts only, and the hook prints no dialect warning.
+- `ah spec render`, `ah spec compat` and the `render-spec` hook load the folder, so a project
+  name that meets an old info word shows in `ah spec compat`. The hook adds each `note:` and
+  each `warning:` line after the page link. `ah spec verify` renders with the built-in parts
+  only.
 
 ### Refusals and warnings
 
@@ -542,11 +549,11 @@ warning prints `warning: <file>:<line>: <message>` on stderr, and the page is wr
 | Warning | Cause |
 |---|---|
 | `the info string part '<part>' is no [Label] and no title="..."; it stays in the label` | A code block info string has another part, or a second label or title. |
-| `no inline mark '<name>'; it renders as text` | No built-in or project mark has that name. |
-| `the inline mark '<name>' has malformed attributes; it renders as text` | The `{...}` after the mark is not a list of `key="value"` pairs. |
+| `no inline mark '<name>'; it renders as text` | No built-in or project mark has that name. The whole source of the mark, attributes included, shows as text. |
 
 | Refusal | Cause |
 |---|---|
+| `the inline mark '<name>' has malformed attributes '<attrs>'; write each one as key="value"` | A known mark has a `{...}` after it that is not a list of `key="value"` pairs. |
 | `the inline mark 'kbd' takes no attribute, not '<key>'` | `kbd` takes no attribute. |
 | `the inline mark 'badge' takes only tone, not '<key>'` | `badge` takes `tone` only. |
 | `the badge tone '<tone>' is none of info, ok, warn, danger` | The tone is another word. |
@@ -601,10 +608,12 @@ warning prints `warning: <file>:<line>: <message>` on stderr, and the page is wr
 | `<file>: CSS and SCRIPT must be strings` | `CSS` or `SCRIPT` is no string. |
 | `<file> and <file> both define the <noun> '<name>'` | Two project modules use one name. The noun is `block kind`, `inline mark` or `lexer`. |
 | `the lexer of <file> changed the code text` | The texts of a lexer result do not join to the source. |
+| `the <noun> '<name>' of <file> failed: <error type>: <error>` | A project block kind, inline mark or lexer raises an exception other than `ExtensionError`. |
 
 The first four refusals come from the load of the folder. They print before any page, with no
 line number, and `spec render` of one file puts the source path in front. The lexer refusal comes
-during the render and names the source with no line number.
+during the render and names the source with no line number. The failure of a project part comes
+during the render and names the source and the line of the block or mark.
 
 ### Missing images
 
@@ -783,5 +792,5 @@ whose evidence names no file is touched by every move.
 
 | Hook | Events | Behavior |
 |---|---|---|
-| `render-spec` | PostToolUse (Write, Edit), Stop | Renders a changed spec. At Stop it also renders a spec that a shell command wrote, and holds a turn whose reply links a page that does not exist. The Stop pass takes only the changed specs that a tool call of this session or of its subagents named: a Write or Edit path, or a shell command that holds the file name. Another session's spec in the shared checkout never reaches it, so a half-written spec there wakes no other session. A transcript with no Claude Code tool call, such as a Codex one, filters nothing. It renders only inside `CLAUDE_PROJECT_DIR` and its `.claude/worktrees/`. It follows `specs.missingAssets` of the checkout that it renders in: in the mode `placeholder` it adds each `warning:` line after the page link. In each mode it adds the `warning:` line of a board problem. It has no strict mode. It renders with the built-in block kinds, marks and lexers only, so a project part of `specs.extensions` renders as a plain code block or as text there, and it prints no dialect warning. Run `ah spec render` to see the page with the project parts. |
+| `render-spec` | PostToolUse (Write, Edit), Stop | Renders a changed spec. At Stop it also renders a spec that a shell command wrote, and holds a turn whose reply links a page that does not exist. The Stop pass takes only the changed specs that a tool call of this session or of its subagents named: a Write or Edit path, or a shell command that holds the file name. Another session's spec in the shared checkout never reaches it, so a half-written spec there wakes no other session. A transcript with no Claude Code tool call, such as a Codex one, filters nothing. It renders only inside `CLAUDE_PROJECT_DIR` and its `.claude/worktrees/`. It follows `specs.missingAssets` of the checkout that it renders in: in the mode `placeholder` it adds each `warning:` line after the page link. In each mode it adds the `warning:` line of a board problem. It has no strict mode. It renders with the project extensions that `specs.extensions` of that checkout names, as `ah spec render` does. After the page link it adds each `note:` line of a replaced built-in part and each dialect `warning:` line. A project folder that fails to load gives the line of a refused render. |
 | `goal-spec` | Stop | Holds a turn until the saved audit of each goal spec shows zero open rows on the current base commit. A move of the base branch that touches no row keeps the audit fresh (see [Audit carry](#audit-carry)). A move that touches rows holds with `rows-touched`, which names each row and its files, and a partial pass that closes them is progress. Progress is a smaller set of waiting rows. A `rows-touched` set that is no subset of the smallest set becomes the new smallest set, with no refill. Commits of other sessions do not count. Each waiting set gets 8 work holds, and a stop with no tool call since the last hold ends the budget with one report hold. The goal then parks as `no-progress`. It also parks as `waits-on-operator` when a blocked row or a row above the goal level reached the operator, as `hold-cap` after 30 holds, and as `idle` after 48 hours with no progress. A parked goal holds no turn. It wakes on fewer waiting rows or a new `spec goal start`. A stale audit with waiting rows is judged by its rows: `stale-audit` holds only when no row waits, and only for a spec commit, a move above `specs.carryMaxCommits` or an unknown read commit. `skills/lw-goal-spec/SKILL.md` has the verdicts. |

@@ -233,13 +233,6 @@ h2 code,h3 code,h4 code{font-size:.8em}
   position:relative;margin:0 0 1.6rem;border:1px solid var(--rule);border-radius:6px;
   background:var(--surface);box-shadow:var(--shadow);overflow:hidden;
 }
-.code::before{
-  content:attr(data-lang);position:absolute;top:0;right:0;
-  font-family:var(--mono);font-size:.63rem;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--ink-faint);background:var(--sunk);
-  border-left:1px solid var(--rule-soft);border-bottom:1px solid var(--rule-soft);
-  border-radius:0 6px 0 6px;padding:.28rem .6rem;
-}
 .code pre{margin:0;overflow-x:auto;padding:1.15rem 1.25rem}
 .code code{background:none;border:0;padding:0;font-size:.815rem;line-height:1.68;color:var(--ink);overflow-wrap:normal;white-space:pre}
 
@@ -351,12 +344,19 @@ footer{
 
 .lw-tabs{display:flex;gap:.25rem;flex-wrap:wrap}
 html:not(.lw-js) .lw-tabs{display:none}
-.lw-tab{border:0;background:none;color:var(--ink-faint);font:inherit;font-size:.72rem;letter-spacing:.04em;padding:.25rem .6rem;border-radius:4px;cursor:pointer}
-.lw-tab[aria-selected="true"]{background:var(--surface);color:var(--accent);box-shadow:inset 0 0 0 1px var(--rule)}
-.lw-pane-label{display:block;font-family:var(--mono);font-size:.65rem;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-faint);margin:.4rem 0 .2rem}
+.lw-tab{border:0;background:none;color:var(--ink-faint);font:inherit;font-size:.72rem;
+  letter-spacing:.04em;padding:.25rem .6rem;border-radius:4px;cursor:pointer}
+.lw-tab[aria-selected="true"]{background:var(--surface);color:var(--accent);
+  box-shadow:inset 0 0 0 1px var(--rule)}
+.lw-pane-label{display:block;font-family:var(--mono);font-size:.65rem;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--ink-faint);margin:.4rem 0 .2rem}
 html.lw-js .lw-pane-label{display:none}
 .lw-pane[hidden]{display:none !important}
-@media print{.lw-tabs{display:none}.lw-pane[hidden]{display:block !important}html.lw-js .lw-pane-label{display:block}}
+@media print{
+  .lw-tabs{display:none}
+  .lw-pane[hidden]{display:block !important}
+  html.lw-js .lw-pane-label{display:block}
+}
 
 :root{
   --tk-keyword:#8A3B9E;--tk-string:#2C6E2A;--tk-number:#9A5B08;--tk-comment:#7C8B88;
@@ -780,10 +780,13 @@ html:not(.lw-js) .code-group > .code-head{display:none}
   function select(box, name){
     var own = box.querySelectorAll(':scope > .lw-head .lw-tab, :scope .lw-tabs .lw-tab');
     var has = false;
-    own.forEach(function(t){ if (t.closest('[data-lw-group]') === box && t.dataset.lwTab === name) has = true; });
+    own.forEach(function(t){
+      if (t.closest('[data-lw-group]') === box && t.dataset.lwTab === name) has = true;
+    });
     if (!has) return;
     own.forEach(function(t){
-      if (t.closest('[data-lw-group]') === box) t.setAttribute('aria-selected', String(t.dataset.lwTab === name));
+      if (t.closest('[data-lw-group]') !== box) return;
+      t.setAttribute('aria-selected', String(t.dataset.lwTab === name));
     });
     box.querySelectorAll('[data-lw-pane]').forEach(function(p){
       if (p.closest('[data-lw-group]') === box) p.hidden = p.dataset.lwPane !== name;

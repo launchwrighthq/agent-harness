@@ -144,8 +144,7 @@ _DARK = (
     "--dv-head-rule:#0e1621"
 )
 
-CSS = (
-    """
+CSS = """
 .dv-block{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;--dv-head-sub:#8a9299;
   --dv-head-link:#3390ec;--dv-head-rule:#e6edeb;margin:0 0 1.6rem}
 .dv-head{display:flex;align-items:center;gap:1rem;margin:0 0 .9rem;
@@ -196,8 +195,8 @@ CSS = (
   background:var(--sunk)}
 .dv-missing .missing-asset{margin:0}
 @media print{.dv-viewport{overflow:hidden}}
-"""
-    + "@media (prefers-color-scheme:dark){"
+""" + (
+    "@media (prefers-color-scheme:dark){"
     + f':root:not([data-theme="light"]) .dv-block{{{_DARK}}}}}\n'
     + f':root[data-theme="dark"] .dv-block{{{_DARK}}}\n'
 )

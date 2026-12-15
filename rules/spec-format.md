@@ -52,18 +52,23 @@ only in the checkout that rendered it.
 Link a page by the path that the hook or the land command prints. Never change a worktree path
 into the main checkout path by hand. The `render-spec` hook renders a changed source on Write and
 Edit and at the end of a turn. At the end of a turn it also checks each page link in the reply. It
-renders a missing page whose source is in that checkout, else it holds the turn.
+renders a missing page whose source is in that checkout, else it holds the turn. The hook renders
+with the project extensions of `specs.extensions`, and adds each `note:` and `warning:` line after
+the page link.
 
-The source is CommonMark with GitHub tables and strikethrough. Raw HTML, indented code and
-headings by underline stay off, so they render as text. A table in a list item stays text. A
-backtick fence ends at the first line that starts with three backticks, so show fences inside a
-block with a `~~~~` fence.
+The source is standard CommonMark with GitHub tables and strikethrough. Raw HTML, indented code
+and headings by underline stay off, so they render as text. Every other construct reads as
+CommonMark reads it, except that a line `N. text` ends the paragraph above it for any number `N`.
 
 The Launchwright dialect adds two forms. A fence whose first word names a block kind renders that
 kind: `telegram` for a bot chat, `device` for a layout from `assets/` in device frames. An inline
-mark such as `:kbd[Ctrl+C]` or `:badge[beta]{tone="warn"}` renders inside a sentence. A fence in
-a known language gets colours and a copy button. Adjacent fences with a `[Label]` form one group
-with tabs. Section 6 of `.claude/skills/lw-spec-write/SKILL.md` gives each form.
+mark such as `:kbd[Ctrl+C]` or `:badge[beta]{tone="warn"}` renders inside a sentence. Every code
+block gets a copy button, and a known language gets colours too. Adjacent fences with a `[Label]`
+form one group with tabs. Section 6 of `.claude/skills/lw-spec-write/SKILL.md` gives each form.
+
+`ah spec compat --all` compares each old spec under the v0.8.4 parser and the current engine. A
+lost word or a refusal is a finding, and the command exits 1. A changed construct count is a
+`note:` line for a person to read, and only notes exit 0.
 
 Images and videos under the spec folder's `assets/` render. A `mermaid` block renders as a
 labelled code block. An image with no file refuses the render. With

@@ -1,62 +1,238 @@
 """The frozen v0.8.4 parser of a spec source: the oracle of `ah spec compat`, and nothing else.
 
 It renders a source to the page that agent-harness v0.8.4 wrote, so `ah spec compat` can compare
-that page with the page of the current engine. `ah spec render` never imports this module. The
-regexes copy JavaScript, as the v0.8.4 renderer did. This module goes in agent-harness 0.10.0.
+that page with the page of the current engine. `ah spec render` never imports this module, and
+this module imports no module of the current engine: it holds its own copy of each v0.8.4 rule.
+The regexes copy JavaScript, as the v0.8.4 renderer did. This module goes in agent-harness 0.10.0.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NoReturn
 
-from agent_harness.spec.extensions import AssetCheck, AssetSource
-from agent_harness.spec.html import esc
-from agent_harness.spec.layout import Layout
-from agent_harness.spec.markdown import (
-    FENCE_LEAVES_ITEM,
-    TocEntry,
-    image_problem,
-    js_re,
-    js_trim,
-    js_trim_start,
-    link_problem,
-    plain,
-    slug,
-)
-from agent_harness.spec.render import (
-    LIVE_STATUSES,
-    Head,
-    SpecError,
-    asset_prefix_for,
-    check_images,
-    domain_of,
-    head_fields,
-    standfirst_text,
+from agent_harness.spec.layout import Domain, Layout
+
+# The statuses that `.claude/rules/lw/spec-format.md` defines: the active ones, then the settled.
+STATUS_VALUES = (
+    "draft",
+    "approved",
+    "in-progress",
+    "analysis",
+    "blocked",
+    "implemented",
+    "superseded-by",
+    "abandoned",
+    "answered",
 )
 
-IMAGE_RE = js_re(r"!\[([^\]]*)\]\(([^)]*)\)")
-MD_LINK_RE = js_re(r"\[([^\]]*)\]\(([^)]*)\)")
+# The chip of these statuses reads as live. The others read as not final. `tested` is a QA
+# report whose pass is done.
+LIVE_STATUSES = frozenset({"approved", "in-progress", "implemented", "tested"})
+
+# The JavaScript whitespace set (`\s` and `trim`) and its line terminators (what `.` stops at).
+_WS_CHARS = (
+    "\t\n\x0b\x0c\r \u00a0\u1680"
+    + "".join(chr(c) for c in range(0x2000, 0x200B))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+WS = r"[\t\n\x0b\x0c\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+DOT = r"[^\n\r\u2028\u2029]"
+
+
+def _re(pattern: str, flags: int = 0) -> re.Pattern[str]:
+    return re.compile(pattern.replace(r"\s", WS).replace("<DOT>", DOT), re.ASCII | flags)
+
+
+def js_trim(text: str) -> str:
+    return text.strip(_WS_CHARS)
+
+
+def js_trim_start(text: str) -> str:
+    return text.lstrip(_WS_CHARS)
+
+
+HEADER_FIELD_RE = _re(r"^(Date|Status|Subject|Range):\s*(<DOT>*)\Z")
+# `Status:` on a clean field line, in a sentence with prose after it, or in an HTML comment.
+STATUS_TOKEN_RE = _re(r"\bStatus:\s*([a-z-]+)([^\n]*)", re.IGNORECASE)
+STATUS_WORD_RE = _re(r"\bStatus:", re.IGNORECASE)
+COMMENT_LINE_RE = _re(r"^\s*<!--<DOT>*-->\s*\Z")
+TAIL_COMMENT_RE = _re(r"-->\s*\Z")
+DATE_PREFIX_RE = _re(r"^(\d{4}-\d{2}-\d{2})-")
+TITLE_RE = _re(r"^#\s")
+IMAGE_RE = _re(r"!\[([^\]]*)\]\(([^)]*)\)")
+MD_LINK_RE = _re(r"\[([^\]]*)\]\(([^)]*)\)")
 # A paragraph whose whole content is one image or one video.
-LONE_IMAGE_RE = js_re(r"^<(?:img [^>]*>|video [^>]*>[^<]*</video>)\Z")
-VIDEO_RE = js_re(r"\.(?:mp4|webm)\Z", re.IGNORECASE)
-ASSET_RE = js_re(r"^assets/[^/]")
-NUMBERED_RE = js_re(r"^(\d+(?:\.\d+)*)(\.?)\s+(<DOT>*)\Z")
-PARA_STOP_RE = js_re(r"^(```|#|\||- |\d+\. |>)")
-QUOTE_MARK_RE = js_re(r"^>\s?")
-UL_RE = js_re(r"^- ")
-OL_RE = js_re(r"^\d+\. ")
-NESTED_UL_RE = js_re(r"^\s*- ")
-NESTED_OL_RE = js_re(r"^\s*\d+\. ")
-ANY_ITEM_RE = js_re(r"^\s*(- |\d+\. )")
-LEADING_WS_RE = js_re(r"^\s+")
-BOLD_RE = js_re(r"\*\*(<DOT>+?)\*\*")
-STRIKE_RE = js_re(r"~~(<DOT>+?)~~")
-ITALIC_RE = js_re(r"\*(<DOT>+?)\*")
-UNDERSCORE_RE = js_re(r"(?<![A-Za-z0-9_])_(<DOT>+?)_(?![A-Za-z0-9_])")
-LINK_MARK_RE = js_re("\x01(\\d+)\x01")
-CODE_MARK_RE = js_re("\x00(\\d+)\x00")
+LONE_IMAGE_RE = _re(r"^<(?:img [^>]*>|video [^>]*>[^<]*</video>)\Z")
+VIDEO_RE = _re(r"\.(?:mp4|webm)\Z", re.IGNORECASE)
+DATA_URI_RE = _re(r"^data:", re.IGNORECASE)
+ASSET_RE = _re(r"^assets/[^/]")
+# The schemes a link may name. A link with no scheme is a relative path, a fragment or assets/.
+LINK_SCHEMES = ("http", "https", "mailto")
+SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+# The characters a browser drops from a URL before it reads the scheme.
+LINK_NOISE_RE = re.compile(r"[\x00-\x20\x7f]")
+# `//host` or `\\host`: a browser reads it as a link to another host.
+NETWORK_PATH_RE = re.compile(r"^[/\\]{2}")
+NUMBERED_RE = _re(r"^(\d+(?:\.\d+)*)(\.?)\s+(<DOT>*)\Z")
+PARA_STOP_RE = _re(r"^(```|#|\||- |\d+\. |>)")
+QUOTE_MARK_RE = _re(r"^>\s?")
+UL_RE = _re(r"^- ")
+OL_RE = _re(r"^\d+\. ")
+NESTED_UL_RE = _re(r"^\s*- ")
+NESTED_OL_RE = _re(r"^\s*\d+\. ")
+ANY_ITEM_RE = _re(r"^\s*(- |\d+\. )")
+LEADING_WS_RE = _re(r"^\s+")
+BOLD_RE = _re(r"\*\*(<DOT>+?)\*\*")
+STRIKE_RE = _re(r"~~(<DOT>+?)~~")
+ITALIC_RE = _re(r"\*(<DOT>+?)\*")
+UNDERSCORE_RE = _re(r"(?<![A-Za-z0-9_])_(<DOT>+?)_(?![A-Za-z0-9_])")
+PLAIN_CODE_RE = _re(r"`([^`]+)`")
+PLAIN_BOLD_RE = _re(r"\*\*([^*]+)\*\*")
+SLUG_RE = _re(r"[^a-z0-9]+")
+SLUG_EDGE_RE = _re(r"^-+|-+\Z")
+LINK_MARK_RE = _re("\x01(\\d+)\x01")
+CODE_MARK_RE = _re("\x00(\\d+)\x00")
+
+STATUS_SLOT = '<li class="chip">{{STATUS}}</li>'
+SUBJECT_SLOT = '<li class="chip">{{SUBJECT}}</li>'
+RANGE_SLOT = '<li class="chip">{{RANGE}}</li>'
+# One pass over the template, so a value that holds literal `{{X}}` text reaches the page as it
+# is. The three chip alternatives come first, so they take the whole `<li>` at that position.
+PLACEHOLDER_RE = re.compile(
+    "|".join(re.escape(slot) for slot in (STATUS_SLOT, SUBJECT_SLOT, RANGE_SLOT))
+    + r"|\{\{(\w+)\}\}",
+    re.ASCII,
+)
+
+
+FENCE_LEAVES_ITEM = (
+    "a fenced code block in a list item has a line at or left of the item marker. Indent every"
+    " line of the block, the closing fence too, under the item text, or end the list with a"
+    " blank line and start the fence at the left margin below it"
+)
+
+
+class SpecError(Exception):
+    """A refusal. The message names the file, and the line where there is one."""
+
+
+@dataclass(frozen=True)
+class Head:
+    title: str
+    date: str
+    status: str
+    status_text: str
+    subject: str | None
+    range: str | None
+    standfirst: str
+
+
+@dataclass(frozen=True)
+class TocEntry:
+    anchor: str
+    eyebrow: str
+    title: str
+
+
+def _posix(path: str) -> str:
+    return path.replace("\\", "/")
+
+
+def _basename(path: str) -> str:
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def domain_of(source: str, layout: Layout) -> Domain:
+    """The spec folder of `source`: the longest folder of the layout that holds it. A source
+    outside every folder has no kind, so it fails."""
+    found = layout.domain_at(source)
+    if found is None:
+        listed = ", ".join(f"{folder}/" for folder in layout.dirs)
+        raise SpecError(f"{source}: not under {listed}, so it has no document kind")
+    return found
+
+
+def asset_prefix_for(source: str, layout: Layout) -> str:
+    """The `../` walk from the page back to the folder's `assets/`."""
+    domain = domain_of(source, layout)
+    posix = _posix(source)
+    relative = posix[posix.find(f"{domain.dir}/") + len(domain.dir) + 1 :]
+    return "../" * len(relative.split("/"))
+
+
+def _image_problem(url: str) -> str | None:
+    if DATA_URI_RE.search(url):
+        return (
+            "an inline data: image belongs in the domain's assets/, where it can be seen and reused"
+        )
+    if not ASSET_RE.search(url):
+        return f"an image must be referenced as assets/<file>, not '{url}'"
+    return None
+
+
+def _link_problem(url: str) -> str | None:
+    """Why a link href is refused, or None for a relative path, a `#fragment`, an `assets/` path
+    or an `http:`, `https:` or `mailto:` URL.
+
+    A browser drops whitespace and control characters from a URL, so `java\tscript:` runs as
+    `javascript:`. The check reads the href without them.
+    """
+    bare = LINK_NOISE_RE.sub("", url)
+    scheme = SCHEME_RE.search(bare)
+    if scheme and scheme.group(1).lower() not in LINK_SCHEMES:
+        return (
+            f"a link must be a relative path, a #fragment, an assets/ path or an http:, https: "
+            f"or mailto: URL, not '{url}'"
+        )
+    if NETWORK_PATH_RE.search(bare):
+        return f"a link to another host must name http: or https:, not '{url}'"
+    return None
+
+
+# Why an `assets/` image has no file, or None. The caller knows the disk.
+AssetCheck = Callable[[str], str | None]
+# The `src` that shows an `assets/` image in place of its path, or None.
+AssetSource = Callable[[str], str | None]
+
+
+def _check_images(
+    line: str,
+    fail: Callable[[str], NoReturn],
+    asset_check: AssetCheck | None = None,
+    warn: Callable[[str], None] | None = None,
+) -> None:
+    """Fail on the first image or link of the line that `_image_problem`, `asset_check` or
+    `_link_problem` refuses. With `warn`, an image that `asset_check` refuses goes to `warn`."""
+    for match in IMAGE_RE.finditer(line):
+        problem = _image_problem(match.group(2))
+        if problem:
+            fail(problem)
+        missing = asset_check(match.group(2)) if asset_check is not None else None
+        if missing and warn is not None:
+            warn(missing)
+        elif missing:
+            fail(missing)
+    for match in MD_LINK_RE.finditer(IMAGE_RE.sub("", line)):
+        problem = _link_problem(match.group(2))
+        if problem:
+            fail(problem)
+
+
+def esc(text: str, quote: bool = False) -> str:
+    out = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return out.replace('"', "&quot;").replace("'", "&#x27;") if quote else out
+
+
+def slug(text: str) -> str:
+    return SLUG_EDGE_RE.sub("", SLUG_RE.sub("-", text.lower()))
+
+
+def plain(text: str) -> str:
+    """Strip inline marks for a place that cannot show them, such as a nav label."""
+    return PLAIN_BOLD_RE.sub(r"\1", PLAIN_CODE_RE.sub(r"\1", text))
 
 
 def emphasis(text: str) -> str:
@@ -164,7 +340,7 @@ def inline(
 
     def image(match: re.Match[str]) -> str:
         alt, url = match.group(1), match.group(2)
-        problem = image_problem(url)
+        problem = _image_problem(url)
         if problem:
             raise SpecError(problem)
         if missing is not None and missing(url):
@@ -182,7 +358,7 @@ def inline(
 
     def link(match: re.Match[str]) -> str:
         label, url = match.group(1), match.group(2)
-        problem = link_problem(url)
+        problem = _link_problem(url)
         if problem:
             raise SpecError(problem)
         # A link into `assets/` takes the same walk as an image, because the page sits one or
@@ -211,23 +387,96 @@ def parse_head(
     warnings: list[str] | None = None,
     asset_source: AssetSource | None = None,
 ) -> tuple[Head, int]:
-    """The H1, the fields and the standfirst, and the index of the first body line. The header
-    fields read as they do in `render`, which keeps them. The standfirst takes the v0.8.4
-    inline marks."""
+    """The H1, the fields and the standfirst, and the index of the first body line.
+
+    The header is everything above the first `##`. The fields are searched across all of it,
+    because a spec can write `Status:` above its title.
+    """
+    domain = domain_of(source, layout)
+    asset_prefix = asset_prefix_for(source, layout)
     end = next((n for n, line in enumerate(lines) if line.startswith("##")), len(lines))
     header = lines[:end]
-    fields = head_fields(header, source, domain_of(source, layout))
-    text, _ = standfirst_text(header, fields, source, asset_check, warnings)
-    missing = None if warnings is None else asset_check
-    standfirst = inline(text, asset_prefix_for(source, layout), missing, asset_source)
+
+    title_index = next((n for n, line in enumerate(header) if TITLE_RE.search(line)), -1)
+    if title_index == -1:
+        raise SpecError(f"{source}: missing a '# H1' at the top of the file")
+    title = js_trim(header[title_index][1:])
+
+    fields: dict[str, str] = {}
+    consumed = {title_index}
+    for n, line in enumerate(header):
+        match = HEADER_FIELD_RE.search(line)
+        if not match:
+            continue
+        fields.setdefault(match.group(1), js_trim(match.group(2)))
+        consumed.add(n)
+
+    date = fields.get("Date")
+    if date is None:
+        prefix = DATE_PREFIX_RE.search(_basename(source))
+        date = prefix.group(1) if prefix else None
+    if date is None:
+        raise SpecError(
+            f"{source}: missing 'Date:' below the H1, and '{_basename(source)}' has no "
+            "YYYY-MM-DD- prefix"
+        )
+
+    status_match = (
+        STATUS_TOKEN_RE.search(f"Status: {fields['Status']}") if "Status" in fields else None
+    )
+    if not status_match:
+        status_match = STATUS_TOKEN_RE.search("\n".join(header))
+        for n, line in enumerate(header):
+            if STATUS_WORD_RE.search(line) and COMMENT_LINE_RE.search(line):
+                consumed.add(n)
+    if not status_match:
+        raise SpecError(f"{source}: missing 'Status:' below the H1")
+    token = status_match.group(1).lower()
+    allowed = domain.statuses or STATUS_VALUES
+    if token not in allowed:
+        raise SpecError(
+            f"{source}: Status '{token}' is not one of {', '.join(allowed)} for a document "
+            f"in {domain.dir}/"
+        )
+    # `superseded-by` keeps the path after it. Any other status is one word.
+    tail = js_trim(TAIL_COMMENT_RE.sub("", status_match.group(2), 1))
+    status_text = f"{token} {tail}" if token == "superseded-by" and tail else token
+
+    paragraphs: list[str] = []
+    current: list[str] = []
+    for n, line in enumerate(header):
+        if n in consumed:
+            continue
+
+        def fail(message: str, n: int = n) -> NoReturn:
+            raise SpecError(f"{source}:{n + 1}: {message}")
+
+        def warn(message: str, n: int = n) -> None:
+            assert warnings is not None
+            warnings.append(f"{source}:{n + 1}: {message}")
+
+        _check_images(line, fail, asset_check, None if warnings is None else warn)
+        if js_trim(line):
+            current.append(js_trim(line))
+        elif current:
+            paragraphs.append(" ".join(current))
+            current = []
+    if current:
+        paragraphs.append(" ".join(current))
+
     head = Head(
-        fields.title,
-        fields.date,
-        fields.status,
-        fields.status_text,
-        fields.subject,
-        fields.range,
-        standfirst,
+        title=title,
+        date=date,
+        status=token,
+        status_text=status_text,
+        subject=fields.get("Subject"),
+        range=fields.get("Range"),
+        standfirst=inline(
+            " ".join(paragraphs),
+            asset_prefix,
+            None if warnings is None else asset_check,
+            asset_source,
+        ),
     )
     return head, end
 
@@ -308,7 +557,7 @@ class Renderer:
         self.warnings.append(f"{self.source}:{self.start + index + 1}: {message}")
 
     def check_line(self, line: str, index: int) -> None:
-        check_images(
+        _check_images(
             without_code_spans(line),
             lambda message: self.fail(index, message),
             self.asset_check,
@@ -523,17 +772,6 @@ class Renderer:
 
     def olist(self, indent: int) -> str:
         return self._list(indent, NESTED_OL_RE, OL_RE, "ol")
-
-
-
-STATUS_SLOT = '<li class="chip">{{STATUS}}</li>'
-SUBJECT_SLOT = '<li class="chip">{{SUBJECT}}</li>'
-RANGE_SLOT = '<li class="chip">{{RANGE}}</li>'
-PLACEHOLDER_RE = re.compile(
-    "|".join(re.escape(slot) for slot in (STATUS_SLOT, SUBJECT_SLOT, RANGE_SLOT))
-    + r"|\{\{(\w+)\}\}",
-    re.ASCII,
-)
 
 
 def render_page(

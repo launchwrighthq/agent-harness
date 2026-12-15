@@ -381,14 +381,15 @@ def test_writes_the_wordmark_and_the_footer_of_the_config_into_the_page(tmp_path
 
 
 def test_warns_of_an_unknown_inline_mark_and_refuses_it_with_strict(tmp_path: Path) -> None:
-    write(tmp_path, "docs/specs/a.md", HEAD + "Press :nope[x] now.\n")
+    write(tmp_path, "docs/specs/a.md", HEAD + 'Press :nope[x]{a="b"} now.\n')
 
     done = run_ah(tmp_path, "spec", "render", "docs/specs/a.md")
     strict = run_ah(tmp_path, "spec", "render", "--strict", "docs/specs/a.md")
 
     message = "docs/specs/a.md:8: no inline mark 'nope'; it renders as text"
     assert (done.returncode, done.stderr) == (0, f"warning: {message}\n")
-    assert "<p>Press :nope[x] now.</p>" in (tmp_path / "docs/specs/dist/a.html").read_text()
+    page = (tmp_path / "docs/specs/dist/a.html").read_text()
+    assert '<p>Press :nope[x]{a="b"} now.</p>' in page
     assert (strict.returncode, strict.stderr) == (1, f"{message}\n")
 
 
@@ -414,6 +415,48 @@ def test_renders_a_project_block_kind_that_replaces_a_built_in_one_with_a_note(
     page = (tmp_path / "docs/specs/dist/a.html").read_text(encoding="utf-8")
     assert page.count("<div class='chat'>1</div>") == 2
     assert page.count(".chat{color:red}") == 1
+
+
+CARD = """\
+def card(block):
+    return f"<div class='card'>{' '.join(block.info.extra)}</div>"
+
+
+def broken(block):
+    return block.lines[9]
+
+
+BLOCKS = {"card": card, "broken": broken}
+"""
+
+
+def test_gives_a_project_block_kind_its_extra_info_parts_with_strict_and_no_warning(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, ".agents/harness.toml", '[specs]\nextensions = "docs/specs/extensions"\n')
+    write(tmp_path, "docs/specs/extensions/card.py", CARD)
+    write(tmp_path, "docs/specs/a.md", HEAD + "```card wide {2}\nx\n```\n")
+
+    done = run_ah(tmp_path, "spec", "render", "--strict", "docs/specs/a.md")
+
+    assert (done.returncode, done.stderr) == (0, "")
+    page = (tmp_path / "docs/specs/dist/a.html").read_text(encoding="utf-8")
+    assert "<div class='card'>wide {2}</div>" in page
+
+
+def test_refuses_a_project_block_kind_that_fails_and_prints_no_traceback(tmp_path: Path) -> None:
+    write(tmp_path, ".agents/harness.toml", '[specs]\nextensions = "docs/specs/extensions"\n')
+    write(tmp_path, "docs/specs/extensions/card.py", CARD)
+    write(tmp_path, "docs/specs/a.md", HEAD + "Text.\n\n```broken\nx\n```\n")
+
+    done = run_ah(tmp_path, "spec", "render", "docs/specs/a.md")
+
+    assert (done.returncode, done.stderr) == (
+        1,
+        "docs/specs/a.md:10: the block kind 'broken' of docs/specs/extensions/card.py failed: "
+        "IndexError: tuple index out of range\n",
+    )
+    assert not (tmp_path / "docs/specs/dist/a.html").exists()
 
 
 def test_refuses_the_render_when_a_project_module_fails_to_import(tmp_path: Path) -> None:

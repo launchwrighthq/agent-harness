@@ -1,5 +1,6 @@
 import pytest
 
+from agent_harness.spec.blocks import tabs
 from agent_harness.spec.layout import Domain, Layout
 from agent_harness.spec.render import (
     SpecError,
@@ -320,6 +321,29 @@ def test_shows_an_image_with_the_page_source_that_the_caller_gives() -> None:
         '<img src="data:image/svg+xml;base64,QQ==" alt="x" loading="lazy"> '
         '<img src="../assets/plain.svg" alt="y" loading="lazy">'
     )
+
+
+def test_shows_the_content_of_an_inline_mark_in_the_nav_label() -> None:
+    html, _ = render_with_template(
+        HEAD + "## 2. Press :kbd[Ctrl+C] to copy\n", "docs/specs/a.md", SHELL, LAYOUT
+    )
+
+    assert html.split("|")[8] == (
+        '<li><a href="#2-press-kbd-ctrl-c-to-copy"><span class="n">2</span>'
+        "Press Ctrl+C to copy</a></li>"
+    )
+
+
+def test_adds_the_tab_switch_for_a_label_group_and_not_for_its_attribute_in_code_text() -> None:
+    group = "## S\n\n```ts [TS]\na\n```\n\n```python [Py]\nb\n```\n"
+    shown = '## S\n\n```html\n<div data-lw-group="label"></div>\n```\n'
+
+    with_group, _ = render_with_template(HEAD + group, "docs/specs/a.md", SHELL, LAYOUT)
+    with_text, _ = render_with_template(HEAD + shown, "docs/specs/a.md", SHELL, LAYOUT)
+
+    assert tabs.SCRIPT in with_group
+    assert tabs.SCRIPT not in with_text
+    assert tabs.CSS not in with_text
 
 
 def test_writes_the_default_wordmark_and_footer_of_the_layout() -> None:

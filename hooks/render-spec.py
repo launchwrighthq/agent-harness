@@ -6,9 +6,10 @@ cannot see a heredoc, a `sed -i` or a script, so Stop compares each changed spec
 of this session named with its page, and renders a missing or stale page. Stop also holds the
 turn (exit 2) when a page link of the reply opens nothing, and names the checkout that holds the
 page: the page folder stays out of git. The engine beside this hook renders, so the payload
-never picks the code. A render goes only into `CLAUDE_PROJECT_DIR` or its `.claude/worktrees/`,
-and a failed one is reported. `[specs]` names the spec folders and the page folder. A spec
-folder can sit in a nested repository, also through a worktree link: the project config renders.
+never picks the code. It adds the parts of the folder that `specs.extensions` names. A render
+goes only into `CLAUDE_PROJECT_DIR` or its `.claude/worktrees/`, and a failed one is reported.
+`[specs]` names the spec folders and the page folder. A spec folder can sit in a nested
+repository, also through a worktree link: the project config renders.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from agent_harness import HarnessError, config, reply  # noqa: E402
 from agent_harness.spec import layout, own_writes, render, repos  # noqa: E402
+from agent_harness.spec.extensions import ExtensionError  # noqa: E402
 
 # A folder's own README describes the folder. It has no header block and is not a spec.
 NOT_A_SPEC = frozenset({"README.md"})
@@ -163,16 +165,27 @@ def page_for(source: Path, root: Path) -> str:
 
 
 def render_line(root: Path, source: Path) -> str:
-    """Render `source` with the engine beside this hook, and give the line for the model."""
+    """Render `source` with the engine beside this hook and the project extensions of `root`,
+    and give the line for the model."""
     where = layout.for_root(root)
-    warnings: list[str] | None = [] if render.placeholder_mode(config.load(root)) else None
+    cfg = config.load(root)
+    warnings: list[str] | None = [] if render.placeholder_mode(cfg) else None
     boards: list[str] = []
+    refused = "The spec did not render, so there is no page yet:"
     try:
-        render.render_file(str(source), where, cwd=root, warnings=warnings, board_warnings=boards)
+        registry = render.checkout_registry(cfg)
+    except ExtensionError as error:
+        return f"{refused} {source}: {error.message}"
+    dialect = render.fresh(registry, strict=False)
+    try:
+        render.render_file(
+            str(source), where, cwd=root, warnings=warnings, board_warnings=boards, dialect=dialect
+        )
     except render.SpecError as error:
-        return f"The spec did not render, so there is no page yet: {error}"
+        return f"{refused} {error}"
     page = render.dist_for(str(source), where)
-    note = "".join(f"\n{line}" for line in render.warning_lines(warnings or [], boards))
+    lines = [*registry.notes, *render.warning_lines(warnings or [], boards, dialect.warnings)]
+    note = "".join(f"\n{line}" for line in lines)
     if WORKTREES in str(page):
         note += (
             "\nThis page exists in this worktree only. "

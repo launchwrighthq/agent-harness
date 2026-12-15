@@ -1,8 +1,8 @@
 # agent-harness
 
 agent-harness installs agent skills, hooks, rules and git hooks into a git repository. Claude Code
-and Codex read them. Every script runs on Python 3.11 or newer with the standard library and the vendored wheels of
-`vendor/`. No script needs Node or a pip install.
+and Codex read them. Every script runs on Python 3.11 or newer with the standard library and the
+vendored wheels of `vendor/`. No script needs Node or a pip install.
 
 ## Install
 
@@ -116,6 +116,8 @@ project install needs no pip step and runs on any system Python 3.11 or newer.
 Python Playwright. The tests click the copy buttons, the code group tabs and the locale switches,
 read the clipboard and the device `iframe` elements, and check the page without JavaScript, in
 print and on the network. Playwright is a test-only dependency: without it the import fails.
+The `norecursedirs` list of `pyproject.toml` names `browser`, so a plain `pytest tests` run
+collects none of these tests. They run only by their path, with Playwright and its Chromium.
 Run them on devbox from the repository root:
 
 ```bash

@@ -1,9 +1,9 @@
 """The body of a spec source: CommonMark with GitHub tables and strikethrough, plus the dialect.
 
-The vendored markdown-it-py wheel parses the text. Raw HTML, indented code, headings by underline
-and entities stay off, so an old source keeps its reading. A fence goes to a block kind or to
-the code block of `agent_harness.spec.blocks.code`. An inline mark `:name[text]{key="value"}`
-goes to the registry. The walk writes the markup of the v0.8.4 renderer for every old construct.
+The vendored markdown-it-py wheel parses the text as standard CommonMark. Raw HTML, indented
+code, headings by underline and entities stay off. A fence goes to a block kind or to the code
+block of `agent_harness.spec.blocks.code`. An inline mark `:name[text]{key="value"}` goes to the
+registry. The walk writes the page markup of each construct.
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ import functools
 import importlib
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar
 
 
 def _vendor_on_path() -> None:
@@ -35,6 +36,7 @@ from markdown_it.tree import (  # type: ignore[import-not-found, unused-ignore] 
 )
 
 from agent_harness.spec import old_reading  # noqa: E402
+from agent_harness.spec.blocks import BUILTIN_MODULES  # noqa: E402
 from agent_harness.spec.blocks.code import render_code, render_group  # noqa: E402
 from agent_harness.spec.blocks.info import parse_info  # noqa: E402
 from agent_harness.spec.extensions import (  # noqa: E402
@@ -52,6 +54,7 @@ from agent_harness.spec.extensions import (  # noqa: E402
 from agent_harness.spec.html import esc  # noqa: E402
 
 CODE_ORIGIN = "agent_harness.spec.blocks.code"
+T = TypeVar("T")
 
 # The JavaScript whitespace set (`\s` and `trim`) and its line terminators (what `.` stops at).
 _WS_CHARS = (
@@ -73,10 +76,6 @@ def js_trim(text: str) -> str:
     return text.strip(_WS_CHARS)
 
 
-def js_trim_start(text: str) -> str:
-    return text.lstrip(_WS_CHARS)
-
-
 IMAGE_RE = js_re(r"!\[([^\]]*)\]\(([^)]*)\)")
 MD_LINK_RE = js_re(r"\[([^\]]*)\]\(([^)]*)\)")
 # A paragraph whose whole content is one image or one video.
@@ -91,9 +90,9 @@ LINK_NOISE_RE = re.compile(r"[\x00-\x20\x7f]")
 # `//host` or `\\host`: a browser reads it as a link to another host.
 NETWORK_PATH_RE = re.compile(r"^[/\\]{2}")
 NUMBERED_RE = js_re(r"^(\d+(?:\.\d+)*)(\.?)\s+(<DOT>*)\Z")
-QUOTE_MARK_RE = js_re(r"^>\s?")
 PLAIN_CODE_RE = js_re(r"`([^`]+)`")
 PLAIN_BOLD_RE = js_re(r"\*\*([^*]+)\*\*")
+PLAIN_MARK_RE = re.compile(r"(^|[\s(]):[a-z][a-z0-9-]*\[([^\]\n]*)\](?:\{[^}\n]*\})?")
 SLUG_RE = js_re(r"[^a-z0-9]+")
 SLUG_EDGE_RE = js_re(r"^-+|-+\Z")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
@@ -160,6 +159,7 @@ def slug(text: str) -> str:
 
 def plain(text: str) -> str:
     """Strip inline marks for a place that cannot show them, such as a nav label."""
+    text = PLAIN_MARK_RE.sub(r"\1\2", text)
     return PLAIN_BOLD_RE.sub(r"\1", PLAIN_CODE_RE.sub(r"\1", text))
 
 
@@ -197,17 +197,38 @@ class Context:
     def fail(self, line: int, message: str) -> NoReturn:
         raise SpecError(f"{_where(self.source, line)}{message}")
 
-    def refused(self, error: ExtensionError) -> SpecError:
-        return SpecError(f"{_where(self.source, error.line)}{error.message}")
+    def refused(self, error: ExtensionError, line: int = 0) -> SpecError:
+        """The refusal of a part. An error at line 0 takes `line`, the line of the part."""
+        return SpecError(f"{_where(self.source, error.line or line)}{error.message}")
 
     def warn(self, message: str, line: int) -> None:
         self.dialect.warn(self.source, line, message)
 
+    def run_part(
+        self, noun: str, name: str, extension: Extension, line: int, call: Callable[[], T]
+    ) -> T:
+        """`call` of one part at `line`. An `ExtensionError` refuses with its line. Any other
+        error of a project part refuses with its origin, so a project bug shows no traceback."""
+        try:
+            return call()
+        except ExtensionError as error:
+            raise self.refused(error, line) from error
+        except SpecError:
+            raise
+        except Exception as error:
+            if extension.origin in BUILTIN_MODULES:
+                raise
+            raise SpecError(
+                f"{_where(self.source, line)}the {noun} '{name}' of {extension.origin} failed: "
+                f"{type(error).__name__}: {error}"
+            ) from error
+
 
 def _mark_rule(state: Any, silent: bool) -> bool:
     """The inline rule of `:name[content]{key="value"}`. A known name becomes an `lw_mark` token
-    whose children hold the parsed content. An unknown name or malformed attributes become an
-    `lw_mark_text` token, which renders as its source text with a warning."""
+    and an unknown name an `lw_mark_text` token. The children of each hold the parsed content.
+    `malformed` holds a `{...}` that is no list of `key="value"` pairs: a known mark refuses it,
+    and after an unknown mark it stays text."""
     src: str = state.src
     pos: int = state.pos
     if src[pos] != ":" or (pos > 0 and not (src[pos - 1].isspace() or src[pos - 1] == "(")):
@@ -220,27 +241,65 @@ def _mark_rule(state: Any, silent: bool) -> bool:
         return False
     end = label_end + 1
     attrs: dict[str, str] = {}
-    malformed = False
+    malformed = ""
     if end < state.posMax and src[end] == "{":
         found = MARK_ATTRS_RE.match(src, end)
         if found is None or found.end() > state.posMax:
-            malformed = True
+            close = src.find("}", end, state.posMax)
+            malformed = src[end : close + 1 if close >= 0 else state.posMax]
         else:
             attrs = dict(MARK_ATTR_RE.findall(found.group(1)))
             end = found.end()
     if not silent:
         dialect: Dialect | None = state.env.get("lw_dialect")
         known = dialect is not None and name.group(0) in dialect.registry.inlines
-        if known and not malformed:
-            token = state.push("lw_mark", "", 0)
-            token.children = []
-            content = src[name.end() + 1 : label_end]
-            state.md.inline.parse(content, state.md, state.env, token.children)
-        else:
-            token = state.push("lw_mark_text", "", 0)
-            token.content = src[pos : label_end + 1]
-        token.meta = {"name": name.group(0), "attrs": attrs, "malformed": malformed}
+        token = state.push("lw_mark" if known else "lw_mark_text", "", 0)
+        token.children = []
+        content = src[name.end() + 1 : label_end]
+        state.md.inline.parse(content, state.md, state.env, token.children)
+        token.meta = {
+            "name": name.group(0),
+            "attrs": attrs,
+            "malformed": malformed,
+            "tail": src[label_end:end],
+        }
     state.pos = end
+    return True
+
+
+def _line_text(state: Any, line: int) -> str:
+    """The text of `line` after the marks and the indent of its list items and quotes."""
+    return str(state.src[state.bMarks[line] + state.tShift[line] : state.eMarks[line]])
+
+
+def _table_rule(state: Any, start: int, end: int, silent: bool) -> bool:
+    """The CommonMark table rule. The `table_open` token keeps the text of each table line in
+    `meta["rows"]`, so the walk writes the cells past the header count too."""
+    count = len(state.tokens)
+    if not rules_block.table(state, start, end, silent):
+        return False
+    if not silent:
+        rows = [_line_text(state, line) for line in range(start, state.line)]
+        state.tokens[count].meta = {"rows": rows}
+    return True
+
+
+def _closes_fence(state: Any, line: int, markup: str) -> bool:
+    text = _line_text(state, line).rstrip(" \t")
+    fill = len(text) >= len(markup) and text == markup[0] * len(text)
+    return fill and not state.is_code_block(line)
+
+
+def _fence_rule(state: Any, start: int, end: int, silent: bool) -> bool:
+    """The CommonMark fence rule. `meta["cut"]` is True when a line left of the container
+    indent ends the fence before its closing line."""
+    if not rules_block.fence(state, start, end, silent):
+        return False
+    if not silent:
+        token = state.tokens[-1]
+        last = state.line - 1
+        closed = last > start and _closes_fence(state, last, str(token.markup))
+        token.meta = {"cut": not closed and state.line < end and not state.isEmpty(state.line)}
     return True
 
 
@@ -252,11 +311,10 @@ def parser() -> Any:
     md.block.ruler.before(
         "list", "lw_ordered_break", old_reading.ordered_break, {"alt": ["paragraph"]}
     )
-    md.block.ruler.at("table", old_reading.top_level_table, {"alt": ["paragraph", "reference"]})
+    md.block.ruler.at("table", _table_rule, {"alt": ["paragraph", "reference"]})
     fence_ends = ["paragraph", "reference", "blockquote", "list"]
-    md.block.ruler.at("fence", old_reading.backtick_fence, {"alt": fence_ends})
-    # A `---` line under a paragraph line stays paragraph text, as on v0.8.4. After a blank
-    # line it is a rule.
+    md.block.ruler.at("fence", _fence_rule, {"alt": fence_ends})
+    # A `---` line under a paragraph line stays paragraph text. After a blank line it is a rule.
     md.block.ruler.at("hr", rules_block.hr, {"alt": ["reference", "blockquote", "list"]})
     md.inline.ruler.before("link", "lw_mark", _mark_rule)
     # The renderer checks each href itself and writes it as the source spells it.
@@ -341,23 +399,26 @@ class InlineWriter:
 
     def mark(self, token: Any) -> str:
         name: str = token.meta["name"]
+        line = self.line
+        if token.meta["malformed"]:
+            self.ctx.fail(
+                line,
+                f"the inline mark '{name}' has malformed attributes '{token.meta['malformed']}';"
+                ' write each one as key="value"',
+            )
         render, extension = self.ctx.dialect.registry.inlines[name]
         content = self.render(list(token.children or []))
-        try:
-            html = render(Mark(name, content, dict(token.meta["attrs"]), self.line))
-        except ExtensionError as error:
-            raise self.ctx.refused(error) from error
+        mark = Mark(name, content, dict(token.meta["attrs"]), line)
+        html = self.ctx.run_part("inline mark", name, extension, line, lambda: render(mark))
         self.ctx.dialect.registry.use(extension)
         return html
 
     def mark_text(self, token: Any) -> str:
+        """The source text of an unknown mark, with inline Markdown in its content."""
         name: str = token.meta["name"]
-        if token.meta["malformed"]:
-            message = f"the inline mark '{name}' has malformed attributes; it renders as text"
-        else:
-            message = f"no inline mark '{name}'; it renders as text"
-        self.ctx.warn(message, self.line)
-        return esc(str(token.content))
+        self.ctx.warn(f"no inline mark '{name}'; it renders as text", self.line)
+        content = self.render(list(token.children or []))
+        return f"{esc(f':{name}[')}{content}{esc(str(token.meta['tail']))}"
 
 
 def render_inline(text: str, ctx: Context, line: int, report_assets: bool = True) -> str:
@@ -408,7 +469,7 @@ def code_extension(registry: Registry) -> Extension:
 
 
 class BodyWriter:
-    """The blocks of the body, in the markup of the v0.8.4 renderer. `lines` are the parsed
+    """The blocks of the body, in the markup of the page. `lines` are the parsed
     source lines, and line `n` of them sits at source line `ctx.offset + n + 1`."""
 
     def __init__(self, ctx: Context, lines: list[str]) -> None:
@@ -417,6 +478,8 @@ class BodyWriter:
         self.toc: list[TocEntry] = []
         self.anchors: set[str] = set()
         self.depth = 0
+        # Blockquotes and lists around the block: a heading in one joins no contents list.
+        self.nested = 0
         self.infos: dict[int, Info] = {}
 
     def line_of(self, node: Any) -> int:
@@ -484,7 +547,7 @@ class BodyWriter:
         eyebrow = numbered.group(1) if numbered else ""
         dot = numbered.group(2) if numbered else ""
         title = numbered.group(3) if numbered else text
-        if level == 2:
+        if level == 2 and not self.nested:
             self.toc.append(TocEntry(anchor, eyebrow, title))
         # The heading text spells the source line, so a copied selection pastes as one line.
         eb = f'<span class="eyebrow">{eyebrow}{dot} </span>' if eyebrow else ""
@@ -497,8 +560,10 @@ class BodyWriter:
         start = node.attrs.get("start") if tag == "ol" else None
         opening = f'<ol start="{start}">' if start not in (None, 1) else f"<{tag}>"
         self.depth += 1
+        self.nested += 1
         items = "".join(f"<li>{self.item(item)}</li>" for item in node.children)
         self.depth -= 1
+        self.nested -= 1
         return f"{opening}{items}</{tag}>"
 
     def item(self, node: Any) -> str:
@@ -510,29 +575,22 @@ class BodyWriter:
             children = children[1:]
         return head + "".join(self.blocks(children, figure=False))
 
-    def source_line(self, index: int) -> str:
-        return self.lines[index] if 0 <= index < len(self.lines) else ""
-
     def quote(self, node: Any) -> str:
-        """A blockquote reads as one paragraph of its lines without the `>` mark, so a quoted
-        list or heading stays text."""
-        start, end = int(node.map[0]), int(node.map[1])
-        parts = []
-        for index in range(start, end):
-            text = js_trim(QUOTE_MARK_RE.sub("", js_trim_start(self.source_line(index)), 1))
-            if text:
-                parts.append(text)
-        html = render_inline(" ".join(parts), self.ctx, self.line_of(node))
-        return f"<blockquote><p>{html}</p></blockquote>"
+        """A blockquote holds blocks. A lone image in it stays in its paragraph."""
+        self.nested += 1
+        inner = "".join(self.blocks(list(node.children), figure=False))
+        self.nested -= 1
+        return f"<blockquote>{inner}</blockquote>"
 
     def table(self, node: Any) -> str:
         """A table writes every cell of each source row, so a cell past the header count keeps
         its words. A cell ends at each `|` without a backslash before it, and `\\|` is a `|`."""
         rows: list[tuple[int, list[str]]] = []
+        texts: list[str] = node.meta["rows"]
         for section in node.children:
             for row in section.children:
                 index = int(row.map[0])
-                text = js_trim(self.source_line(index))
+                text = js_trim(texts[index - int(node.map[0])])
                 text = re.sub(r"\|\Z", "", re.sub(r"^\|", "", text, count=1), count=1)
                 cells = [js_trim(cell).replace("\\|", "|") for cell in CELL_SPLIT_RE.split(text)]
                 rows.append((self.ctx.offset + index + 1, cells))
@@ -552,10 +610,18 @@ class BodyWriter:
         )
 
     def info(self, node: Any) -> Info:
-        """The parts of the info string of a fence, parsed once, so each warning shows once."""
+        """The parts of the info string of a fence, parsed once, so each warning shows once.
+        Only a code block warns of an extra part. A block kind reads `Info.extra` itself."""
         key = id(node)
         if key not in self.infos:
-            self.infos[key] = parse_info(str(node.info), self.line_of(node), self.ctx.warn)
+            notes: list[tuple[str, int]] = []
+            found = parse_info(
+                str(node.info), self.line_of(node), lambda text, at: notes.append((text, at))
+            )
+            if found.word not in self.ctx.dialect.registry.blocks:
+                for text, at in notes:
+                    self.ctx.warn(text, at)
+            self.infos[key] = found
         return self.infos[key]
 
     def fence_run(self, nodes: list[Any], start: int) -> list[tuple[Any, Info]]:
@@ -576,12 +642,9 @@ class BodyWriter:
 
     def check_closed(self, node: Any) -> None:
         """In a list item, a fence that a line at or left of the item marker ends early is
-        refused, as the v0.8.4 renderer refused it."""
-        start, end = int(node.map[0]), int(node.map[1])
-        last = js_trim(self.source_line(end - 1))
-        closed = end - start >= 2 and last.startswith(str(node.markup)[:3])
-        if self.depth and not closed and js_trim(self.source_line(end)):
-            self.ctx.fail(self.ctx.offset + end + 1, FENCE_LEAVES_ITEM)
+        refused."""
+        if self.depth and node.meta.get("cut"):
+            self.ctx.fail(self.ctx.offset + int(node.map[1]) + 1, FENCE_LEAVES_ITEM)
 
     def block_of(self, node: Any, info: Info) -> Block:
         content = str(node.content)
@@ -596,30 +659,41 @@ class BodyWriter:
             warn=self.ctx.warn,
         )
 
+    def guarded_lexer(self, word: str, line: int) -> Lexer | None:
+        """The lexer of `word`, whose refusals and errors name the fence `line`."""
+        entry = self.ctx.dialect.registry.lexers.get(word)
+        if entry is None:
+            return None
+        lexer, extension = entry
+        self.ctx.dialect.registry.use(extension)
+
+        def tokens(source: str) -> list[tuple[str, str]]:
+            return self.ctx.run_part("lexer", word, extension, line, lambda: lexer(source))
+
+        return tokens
+
     def fences(self, run: list[tuple[Any, Info]]) -> str:
         """A block kind, one code block, or a group of label code blocks."""
         for node, _ in run:
             self.check_closed(node)
         registry = self.ctx.dialect.registry
         blocks = [self.block_of(node, info) for node, info in run]
+        first = blocks[0]
+        if len(run) == 1 and first.info.word in registry.blocks:
+            render, extension = registry.blocks[first.info.word]
+            html = self.ctx.run_part(
+                "block kind", first.info.word, extension, first.line, lambda: render(first)
+            )
+            registry.use(extension)
+            return html
+        registry.use(code_extension(registry))
+        lexers = [self.guarded_lexer(block.info.word, block.line) for block in blocks]
         try:
-            if len(run) == 1 and run[0][1].word in registry.blocks:
-                render, extension = registry.blocks[run[0][1].word]
-                html = render(blocks[0])
-                registry.use(extension)
-                return html
-            registry.use(code_extension(registry))
-            lexers: list[Lexer | None] = []
-            for _, info in run:
-                entry = registry.lexers.get(info.word)
-                if entry is not None:
-                    registry.use(entry[1])
-                lexers.append(entry[0] if entry is not None else None)
             if len(run) == 1:
-                return render_code(blocks[0], lexers[0])
+                return render_code(first, lexers[0])
             return render_group(blocks, lexers)
         except ExtensionError as error:
-            raise self.ctx.refused(error) from error
+            raise self.ctx.refused(error, first.line) from error
 
 
 def render_body(lines: list[str], ctx: Context) -> tuple[str, list[TocEntry]]:

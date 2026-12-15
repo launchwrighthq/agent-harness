@@ -161,11 +161,16 @@ Put the file in the `assets/` folder of the spec folder, and reference it relati
 
 ## 6. The dialect: code, chats and device frames
 
-The source is CommonMark with GitHub tables and strikethrough, plus a small Launchwright dialect.
-One engine renders old and new specs, so an old spec needs no edit. Raw HTML, indented code and
-headings by underline stay off, so they render as text. A table inside a list item stays text. A
-backtick fence ends at the first line that starts with three backticks. To show a fence inside a
-block, open the block with `~~~~`.
+The source is standard CommonMark with GitHub tables and strikethrough, plus a small Launchwright
+dialect. Raw HTML, indented code and headings by underline stay off, so they render as text.
+Every other construct reads as CommonMark reads it, a table in a list item included. One rule
+differs: a line `N. text` ends the paragraph above it for any number `N`.
+
+One engine renders old and new specs. `ah spec compat --all` compares each old spec under the
+v0.8.4 parser and the current engine. A lost word or a refusal is a finding, and the command
+exits 1. A changed count of headings, tables, code blocks, list items or images is a `note:` line.
+Read each note, and compare the page with the source. The last line reads
+`compat: <n> findings and <m> notes in <k> of <total> specs`.
 
 ### Code
 
@@ -195,7 +200,9 @@ client = connect("db")
 
 `:kbd[Ctrl+C]` is a key cap. `:badge[beta]{tone="warn"}` is a chip, with the `tone` `info`
 (the default), `ok`, `warn` or `danger`. The colon starts a line or follows a space or an opening
-parenthesis. A mark inside a code span stays text.
+parenthesis. A mark inside a code span stays text. A known mark with attributes that do not
+parse refuses the render. A mark with an unknown name prints a warning and shows its whole
+source as text.
 
 ### A bot chat
 
@@ -262,13 +269,14 @@ every block of the page.
 
 `ah config get specs.extensions` names a folder of project Python modules that add block kinds,
 inline marks and code lexers. A project name equal to a built-in name replaces the built-in, and
-each render prints a `note:` line for it. The `render-spec` hook renders with the built-in parts
-only, so run `ah spec render` to see the project parts. `docs/spec.md` of agent-harness gives the
-interface.
+each render prints a `note:` line for it. The `render-spec` hook renders with the project parts
+too, and adds each `note:` and `warning:` line after the page link. An exception of a project
+part refuses the render. `docs/spec.md` of agent-harness gives the interface.
 
-An info string part other than `[Label]` and `title="..."`, and a mark with an unknown name, print
-a `warning:` line and render as text. Run `ah spec render --strict` before a spec lands, so no
-warning reaches the base branch.
+On a code block, an info string part other than `[Label]` and `title="..."` prints a `warning:`
+line and stays in the header row. A built-in block kind refuses any part after its name. A
+project block kind reads the other parts from `Info.extra`. Run `ah spec render --strict` before
+a spec lands, so no warning reaches the base branch.
 
 ## 7. Render and hand back the page
 
@@ -304,8 +312,8 @@ Markdown.
 | `the image assets/<file> has no file at <folder>/assets/<file>` | Fix the name, or add the file. With `specs.missingAssets = "placeholder"` this is a `warning:` line and the page shows a box `image missing: assets/<file>`. `--strict` refuses it again. |
 | `a fenced code block in a list item has a line at or left of the item marker` | Indent every line of the block, the closing fence too, under the item text. Or end the list with a blank line and start the fence at the left margin below it. |
 | `warning: ... the info string part '<part>' is no [Label] and no title="..."; it stays in the label` | A fence has another part after its word. Remove it, or write it as `[Label]` or `title="..."`. `--strict` refuses it. |
-| `warning: ... no inline mark '<name>'; it renders as text` | A `:name[...]` form with an unknown name. Use `kbd` or `badge`, or escape the colon as `\:`. `--strict` refuses it. |
-| `warning: ... the inline mark '<name>' has malformed attributes; it renders as text` | Write the attributes as `{key="value"}`. `--strict` refuses it. |
+| `warning: ... no inline mark '<name>'; it renders as text` | A `:name[...]` form with an unknown name. The whole form shows as text, attributes included. Use `kbd` or `badge`, or escape the colon as `\:`. `--strict` refuses it. |
+| `the inline mark '<name>' has malformed attributes '<attrs>'; write each one as key="value"` | A known mark has attributes that do not parse. Write them as `{key="value"}`. |
 | `the badge tone '<tone>' is none of info, ok, warn, danger` | Use one of the four tones. |
 | `the inline mark '<name>' takes no attribute, not '<key>'` or `takes only tone` | Remove the attribute. |
 | `the telegram block takes nothing after its name` or `the device block takes no info string part after 'device'` | Remove the label or title from the fence. |
@@ -325,6 +333,7 @@ Markdown.
 | `<file> fails to import: ...` | A module of `specs.extensions` is broken. Fix it in the project. |
 | `<file> and <file> both define the <noun> '<name>'` | Two project modules use one name. Rename one. |
 | `the lexer of <file> changed the code text` | A project lexer lost or added characters. Fix the lexer. |
+| `the <noun> '<name>' of <file> failed: <error type>: <error>` | A project block kind, mark or lexer raised an exception. Fix it in the project. |
 | `a rendered page belongs under its domain's dist/` | The destination is wrong. Pass no destination. |
 | `already tracked by git` | A hand-written page has that path. Find out which kind it is. Never remove it only to make the render pass. |
 

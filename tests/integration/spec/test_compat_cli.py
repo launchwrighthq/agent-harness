@@ -33,13 +33,15 @@ def fixture_project(root: Path) -> None:
     write(root, "docs/superpowers/plans/assets/one.png", "")
 
 
-def test_finds_no_difference_in_the_render_fixtures(tmp_path: Path) -> None:
+def test_finds_no_lost_word_and_no_refusal_in_the_render_fixtures(tmp_path: Path) -> None:
     fixture_project(tmp_path)
 
     done = run_ah(tmp_path, "spec", "compat", "--all")
 
     assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout == "compat: 0 findings in 0 of 2 specs\n"
+    *notes, last = done.stdout.splitlines()
+    assert all(line.startswith("note: ") for line in notes)
+    assert last.startswith("compat: 0 findings and ")
 
 
 def test_reports_a_refusal_of_both_engines_and_exits_1(tmp_path: Path) -> None:
@@ -55,7 +57,7 @@ def test_reports_a_refusal_of_both_engines_and_exits_1(tmp_path: Path) -> None:
     assert done.stdout.splitlines() == [
         f"docs/specs/a.md: v0.8.4 refuses it: {missing}",
         f"docs/specs/a.md: the engine refuses it: {missing}",
-        "compat: 2 findings in 1 of 2 specs",
+        "compat: 2 findings and 0 notes in 1 of 2 specs",
     ]
 
 
@@ -87,3 +89,25 @@ def test_renders_a_spec_without_loading_the_frozen_parser(tmp_path: Path) -> Non
 
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines()[-1] == "0 False"
+
+
+def test_loads_no_module_of_the_current_engine_with_the_frozen_parser(tmp_path: Path) -> None:
+    probe = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(PACKAGE / 'src')!r})\n"
+        "import agent_harness.spec.compat_v084\n"
+        "print(sorted(m for m in sys.modules if m.startswith('agent_harness.spec.')))\n"
+    )
+
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", probe],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == (
+        "['agent_harness.spec.compat_v084', 'agent_harness.spec.layout']"
+    )

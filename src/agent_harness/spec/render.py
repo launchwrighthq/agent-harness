@@ -83,6 +83,8 @@ TAIL_COMMENT_RE = js_re(r"-->\s*\Z")
 DATE_PREFIX_RE = js_re(r"^(\d{4}-\d{2}-\d{2})-")
 TITLE_RE = js_re(r"^#\s")
 EXTENSION_RE = js_re(r"\.[^./]*\Z")
+# A tag that carries the group attribute. Code text that shows such a tag holds `&lt;`.
+GROUP_MARKUP_RE = re.compile(rf'<[a-z]+ [^>]*{re.escape(tabs.GROUP_ATTR)}="')
 
 PLACEHOLDERS = (
     "{{NAV}}",
@@ -333,9 +335,9 @@ def parse_head(
 
 
 def extension_fills(body: str, registry: Registry) -> tuple[str, str]:
-    """The CSS and the script of the parts that the page uses, with the tab switch when the
-    body holds a tab group."""
-    grouped = tabs.GROUP_ATTR in body
+    """The CSS and the script of the parts that the page uses, with the tab switch when an
+    element of the body carries the group attribute."""
+    grouped = GROUP_MARKUP_RE.search(body) is not None
     css = [tabs.CSS] if grouped else []
     script = [tabs.SCRIPT] if grouped else []
     css += [registry.css()] if registry.css() else []
@@ -443,11 +445,24 @@ def placeholder_mode(cfg: config.Config) -> bool:
     return bool(mode == "placeholder")
 
 
+def checkout_registry(cfg: config.Config) -> Registry:
+    """The built-in parts and the parts of the folder that `specs.extensions` of `cfg` names.
+    `Registry.notes` holds one `note:` line per replaced built-in. A folder that fails raises
+    `ExtensionError` at line 0."""
+    return build_registry(cfg.root, str(cfg.get("specs.extensions") or ""))
+
+
+def checkout_dialect(cfg: config.Config, strict: bool = False) -> Dialect:
+    """A dialect for one `render_file` call with the parts of `checkout_registry`. It raises
+    as `checkout_registry` does."""
+    return fresh(checkout_registry(cfg), strict)
+
+
 def load_registry(cfg: config.Config, src: str | None) -> Registry | None:
-    """The built-in parts and the parts of the folder that `specs.extensions` names, after one
-    `note:` line per replaced built-in. A folder that fails prints its refusal and gives None."""
+    """The parts of `checkout_registry`, after one `note:` line per replaced built-in. A folder
+    that fails prints its refusal and gives None."""
     try:
-        registry = build_registry(cfg.root, str(cfg.get("specs.extensions") or ""))
+        registry = checkout_registry(cfg)
     except ExtensionError as error:
         print(f"{src}: {error.message}" if src else error.message, file=sys.stderr)
         return None
@@ -516,6 +531,9 @@ def render_file(
     list, an image with no file renders as a placeholder box and adds one line to the list.
     With a `board_warnings` list, a board with a linked file that the page cannot hold keeps
     its plain `<img src>` and adds one line to the list. Without the list, such a board refuses.
+    `dialect` holds the block kinds, inline marks and lexers, and gets the dialect warnings.
+    `checkout_dialect(config.load(root))` gives the one of a checkout. Without it, the page has
+    the built-in parts only.
     """
     page = dst if dst is not None else dist_for(src, layout)
     if not inside_out(page, layout):

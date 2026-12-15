@@ -35,3 +35,9 @@ select = ["E", "F", "I", "B", "UP", "S110", "S112", "BLE001", "SIM", "RUF", "PT"
 python_version = "3.11"
 strict = true
 mypy_path = "src"
+
+# pytest's default list, plus `browser`: the browser tests run only by their path.
+[tool.pytest.ini_options]
+norecursedirs = [
+    ".*", "*.egg", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "browser",
+]
