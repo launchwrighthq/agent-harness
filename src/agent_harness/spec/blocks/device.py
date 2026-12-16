@@ -63,6 +63,8 @@ def _figure(draw: _Draw, shot: Shot, code: str | None) -> str:
     path = device_frames.locale_path(shot.path, code)
     viewport = _viewport(draw, shot, path, code)
     label = f"{frame.name} {frame.width} x {frame.height}"
+    if frame.chrome == "miniapp":
+        label = f"{draw.device.bot}: {label}"
     return (
         f'<figure class="dv-frame dv-frame-{frame.name}" data-w="{frame.width}" '
         f'data-h="{frame.height}">{_chrome(draw, frame, viewport)}'
@@ -79,14 +81,9 @@ def _chrome(draw: _Draw, frame: Frame, viewport: str) -> str:
         return f'<div class="dv-shell dv-tablet"><div class="dv-screen">{viewport}</div></div>'
     status = '<div class="dv-status"><i class="dv-island"></i></div>'
     if frame.chrome == "miniapp":
-        head = (
-            '<div class="dv-mini-head"><span class="dv-mini-x">Close</span>'
-            f'<span class="dv-mini-t">{esc(draw.device.bot)}</span>'
-            '<span class="dv-mini-m"><i></i><i></i><i></i></span></div>'
-        )
         return (
-            f'<div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen">{status}{head}'
-            f"{viewport}</div></div>"
+            f'<div class="dv-shell dv-phone dv-miniapp"><div class="dv-screen">{_MINI_STATUS}'
+            f"{_MINI_HEAD}{viewport}</div></div>"
         )
     return f'<div class="dv-shell dv-phone"><div class="dv-screen">{status}{viewport}</div></div>'
 
@@ -136,18 +133,48 @@ def _viewport(draw: _Draw, shot: Shot, path: str, code: str | None) -> str:
     return f'<div class="dv-viewport dv-media" style="{ratio}">{media}</div>'
 
 
+# The Telegram iOS Mini App header: the status bar, a Back pill on the left, and a pill with the
+# minimize chevron and the menu dots on the right. No title. The glyphs take the header ink.
+_SIGNAL = (
+    '<svg viewBox="0 0 17 11"><rect y="7" width="3" height="4" rx=".7"/>'
+    '<rect x="4.5" y="5" width="3" height="6" rx=".7"/>'
+    '<rect x="9" y="2.5" width="3" height="8.5" rx=".7"/>'
+    '<rect x="13.5" width="3" height="11" rx=".7"/></svg>'
+)
+_WIFI = (
+    '<svg viewBox="0 0 15 11"><path d="M7.5 2.2c2.2 0 4.2.8 5.7 2.2l1.1-1.1A9.6 9.6 0 0 0 7.5.6'
+    " 9.6 9.6 0 0 0 .7 3.3l1.1 1.1a8 8 0 0 1 5.7-2.2zm0 3.2c1.3 0 2.5.5 3.4 1.3l1.1-1.1a6.4 6.4"
+    " 0 0 0-9 0l1.1 1.1c.9-.8 2.1-1.3 3.4-1.3zm0 3.2c.5 0 .9.2 1.2.5l-1.2 1.2-1.2-1.2c.3-.3.7-.5"
+    ' 1.2-.5z"/></svg>'
+)
+_BATTERY = (
+    '<svg viewBox="0 0 25 12"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none"'
+    ' stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="18" height="8" rx="1.6"/>'
+    '<path d="M23 4v4c.8-.3 1.3-1 1.3-2S23.8 4.3 23 4z" opacity=".4"/></svg>'
+)
+_STROKE = 'fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"'
+_MINI_STATUS = (
+    '<div class="dv-status dv-mini-status"><span class="dv-time">9:41</span>'
+    f'<i class="dv-island"></i><span class="dv-sys">{_SIGNAL}{_WIFI}{_BATTERY}</span></div>'
+)
+_MINI_HEAD = (
+    '<div class="dv-mini-head"><span class="dv-pill dv-mini-back">'
+    f'<svg viewBox="0 0 8 14"><path d="M7 1 1 7l6 6" {_STROKE} stroke-width="2"/></svg>Back</span>'
+    '<span class="dv-pill dv-mini-menu">'
+    f'<svg viewBox="0 0 14 8"><path d="m1 1 6 6 6-6" {_STROKE} stroke-width="2"/></svg>'
+    '<svg viewBox="0 0 16 4"><circle cx="2" cy="2" r="1.8"/><circle cx="8" cy="2" r="1.8"/>'
+    '<circle cx="14" cy="2" r="1.8"/></svg></span></div>'
+)
+
 BLOCKS: dict[str, BlockRender] = {"device": render}
 INLINES: dict[str, InlineRender] = {}
 LEXERS: dict[str, Lexer] = {}
 
-_DARK = (
-    "--dv-head-bg:#182533;--dv-head-ink:#f5f5f5;--dv-head-sub:#6d7f8f;--dv-head-link:#6ab3f3;"
-    "--dv-head-rule:#0e1621"
-)
+_DARK = "--dv-head-bg:#000000;--dv-head-ink:#ffffff;--dv-pill:#262628"
 
 CSS = """
-.dv-block,.dv-zoom{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#0f0f0f;
-  --dv-head-sub:#8a9299;--dv-head-link:#3390ec;--dv-head-rule:#e6edeb}
+.dv-block,.dv-zoom{--dv-bezel:#111;--dv-head-bg:#ffffff;--dv-head-ink:#000000;
+  --dv-pill:#efeff2}
 .dv-block{margin:0 0 1.6rem}
 .dv-head{display:flex;align-items:center;gap:1rem;margin:0 0 .9rem;
   padding:.35rem .5rem .35rem .9rem;background:var(--sunk);border:1px solid var(--rule-soft);
@@ -166,18 +193,22 @@ article > .dv-block{max-width:min(100%,58rem)}
 .dv-tablet .dv-screen{border-radius:14px}
 .dv-status{height:24px;display:flex;align-items:center;justify-content:center;
   background:var(--surface)}
-.dv-miniapp .dv-status{background:var(--dv-head-bg)}
 .dv-island{width:74px;height:20px;border-radius:12px;background:var(--dv-bezel)}
-.dv-mini-head{height:32px;padding:0 12px;display:flex;align-items:center;gap:.5rem;
-  background:var(--dv-head-bg);color:var(--dv-head-ink);font-family:var(--sans);
-  font-size:.72rem;line-height:1;border-bottom:1px solid var(--dv-head-rule);user-select:none;
-  pointer-events:none}
-.dv-mini-x,.dv-mini-m{flex:0 0 3rem;display:flex;align-items:center}
-.dv-mini-x{color:var(--dv-head-link)}
-.dv-mini-m{justify-content:flex-end;gap:3px}
-.dv-mini-m i{width:4px;height:4px;border-radius:50%;background:var(--dv-head-sub)}
-.dv-mini-t{flex:1;min-width:0;text-align:center;font-weight:600;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap}
+.dv-mini-status,.dv-mini-head{display:flex;align-items:center;background:var(--dv-head-bg);
+  color:var(--dv-head-ink);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",
+  system-ui,sans-serif;line-height:1;user-select:none;pointer-events:none}
+.dv-mini-status{justify-content:space-between;padding:0 14px 0 22px}
+.dv-mini-status svg,.dv-mini-head svg{display:block;fill:currentColor}
+.dv-time{flex:1;font-size:9px;font-weight:600}
+.dv-sys{flex:1;display:flex;justify-content:flex-end;align-items:center;gap:3px}
+.dv-sys svg{height:6px;width:auto}
+.dv-sys svg:last-child{height:7px}
+.dv-mini-head{height:30px;padding:0 9px;justify-content:space-between}
+.dv-pill{display:flex;align-items:center;height:18px;border-radius:9px;background:var(--dv-pill)}
+.dv-mini-back{gap:4px;padding:0 8px 0 7px;font-size:8.5px;font-weight:500}
+.dv-mini-back svg{height:8px;width:auto}
+.dv-mini-menu{gap:9px;padding:0 9px}
+.dv-mini-menu svg{width:9px;height:auto}
 .dv-browser{border:1px solid var(--rule);border-radius:8px;overflow:hidden;
   box-shadow:var(--shadow);background:var(--surface)}
 .dv-bar{display:flex;align-items:center;gap:.4rem;padding:.45rem .7rem;background:var(--sunk);

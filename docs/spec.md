@@ -403,10 +403,10 @@ caption: The board at phone width, inside Telegram, and at desktop width
 | `phone: <asset>` | A phone frame, viewport 390 x 844. |
 | `tablet: <asset>` | A tablet frame, viewport 820 x 1180. |
 | `desktop: <asset>` | A browser frame, viewport 1440 x 900, with the `url:` text in its address bar. |
-| `miniapp: <asset>` | A phone frame with the default Telegram Mini App header on top: a `Close` control, the `bot:` name and a menu control. The viewport under the header is 390 x 788. |
+| `miniapp: <asset>` | A phone frame with the Telegram iOS Mini App header on top: the status bar, a `Back` pill on the left, and a pill with the minimize chevron and the menu dots on the right. The header has no title. The viewport under the header is 390 x 788. |
 | `ios: <asset>`, `android: <asset>` | Reserved for native app frames. Today they refuse the render. |
 | `url: <text>` | The address bar text of each desktop frame. Text only, never a link. |
-| `bot: <text>` | The name in each Mini App header. The default is `Bot`. |
+| `bot: <text>` | The name in the label of each Mini App frame, such as `Status Bot: miniapp 390 x 788`. The default is `Bot`. |
 | `locales: <codes>` | The languages of the layout. See [Locales](#locales). |
 | `caption: <text>` | One caption above the row of frames. It takes inline Markdown and the inline marks. |
 

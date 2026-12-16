@@ -73,7 +73,7 @@ def test_an_html_asset_shows_in_a_sandboxed_iframe_at_the_phone_viewport() -> No
 def test_each_frame_takes_the_viewport_of_its_row(name: str, width: int, height: int) -> None:
     html = render(f"{name}: assets/a/board.html")
     assert f"width:{width}px;height:{height}px" in iframes(html)[0]
-    assert f"<figcaption>{name} {width} x {height}</figcaption>" in html
+    assert f"{name} {width} x {height}</figcaption>" in html
 
 
 def test_the_css_takes_pointer_input_away_from_every_iframe() -> None:
@@ -91,19 +91,39 @@ def test_the_desktop_frame_shows_the_url_as_text_in_its_address_bar() -> None:
     assert "<a " not in html
 
 
-def test_the_miniapp_frame_draws_the_default_header_and_no_other_control() -> None:
+def test_the_miniapp_frame_draws_the_ios_header_and_no_other_control() -> None:
     html = render("bot: Status Bot\nminiapp: assets/a/board.html")
     head = re.search(r'<div class="dv-mini-head">(.*?)</div>', html)
     assert head is not None
-    assert '<span class="dv-mini-x">Close</span>' in head.group(1)
-    assert '<span class="dv-mini-t">Status Bot</span>' in head.group(1)
-    assert '<span class="dv-mini-m"><i></i><i></i><i></i></span>' in head.group(1)
+    back = re.search(r'<span class="dv-pill dv-mini-back">(.*?)</span>', head.group(1))
+    assert back is not None
+    assert back.group(1).endswith("</svg>Back")
+    menu = re.search(r'<span class="dv-pill dv-mini-menu">(.*?)</span>', head.group(1))
+    assert menu is not None
+    assert menu.group(1).count("<svg") == 2
+    assert menu.group(1).count("<circle") == 3
+    assert "Status Bot" not in head.group(1)
     assert "<button" not in html
     assert "<a " not in html
 
 
-def test_the_miniapp_header_names_bot_without_a_bot_line() -> None:
-    assert '<span class="dv-mini-t">Bot</span>' in render("miniapp: assets/a/board.html")
+def test_the_miniapp_status_bar_shows_the_time_and_the_system_icons() -> None:
+    html = render("miniapp: assets/a/board.html")
+    status = re.search(r'<div class="dv-status dv-mini-status">(.*?)</div>', html)
+    assert status is not None
+    assert '<span class="dv-time">9:41</span><i class="dv-island"></i>' in status.group(1)
+    sys_icons = re.search(r'<span class="dv-sys">(.*?)</span>', status.group(1))
+    assert sys_icons is not None
+    assert sys_icons.group(1).count("<svg") == 3
+
+
+def test_the_miniapp_caption_names_the_bot() -> None:
+    assert "<figcaption>Status Bot: miniapp 390 x 788</figcaption>" in render(
+        "bot: Status Bot\nminiapp: assets/a/board.html"
+    )
+    assert "<figcaption>Bot: miniapp 390 x 788</figcaption>" in render(
+        "miniapp: assets/a/board.html"
+    )
 
 
 def test_the_miniapp_header_follows_the_page_theme() -> None:
@@ -112,7 +132,7 @@ def test_the_miniapp_header_follows_the_page_theme() -> None:
         ":is(.dv-block,.dv-zoom){"
     )
     assert dark in device.CSS
-    assert ':root[data-theme="dark"] :is(.dv-block,.dv-zoom){--dv-head-bg:#182533' in device.CSS
+    assert ':root[data-theme="dark"] :is(.dv-block,.dv-zoom){--dv-head-bg:#000000' in device.CSS
     assert "background:var(--dv-head-bg)" in device.CSS
 
 
