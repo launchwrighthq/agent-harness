@@ -769,6 +769,7 @@ def test_removes_the_clean_worktree_and_the_landed_branch_as_its_last_step(
     assert not has_branch(repo, "feat")
     assert done.stdout.endswith(
         f"land: worktree: removed {tree} and deleted the branch feat\nland: continue in {repo}\n"
+        "land: exit 0\n"
     )
 
 

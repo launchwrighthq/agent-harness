@@ -465,6 +465,9 @@ remove_landed_worktree() {
     say "worktree: removed $root. The branch $branch stays: $(tail -1 "$report")"
   fi
   say "continue in $checkout"
+  # A calling shell whose folder was the worktree fails its next command, so the landing names
+  # its own exit here.
+  say "exit 0"
 }
 
 branch=$(git rev-parse --abbrev-ref HEAD) || exit 5

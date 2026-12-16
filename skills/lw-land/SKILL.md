@@ -33,6 +33,11 @@ merge. It does not allow a push to origin, a deploy or an account action.
    gate, and pushes HEAD into the checkout of the base branch through the `push-to-checkout` git
    hook. It waits for a peer's dirty file. It does not wait for an untracked or ignored file in
    the way, and it deletes only one that is identical to the committed copy.
+   With `removeWorktree = true`, start it from the base checkout in a subshell, so that your
+   shell keeps a folder when the landing removes the worktree:
+   `cd <base checkout> && (cd <worktree> && bash .claude/skills/lw-land/land.sh)`. A shell that
+   sits in the removed worktree fails its next command with `getcwd` and exit 1, after a landing
+   that exited 0. The `land: exit 0` line under `continue in` is the exit of the landing.
 4. Read the exit code and the `is consistent` line, which proves the checkout took the landing.
    The `gate: mode <name>` line names the gate that ran. Report that mode.
    Each `page:` line links the page of a landed spec in the base checkout. Report that link, not
