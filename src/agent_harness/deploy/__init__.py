@@ -32,6 +32,8 @@ config.register_defaults(
         "recordDigest": "digest",
         # The dotted key of a version in a record, for example "buildNumber". Empty reads none.
         "recordVersion": "",
+        # The argument list that prints the run records as JSON with `--json`. Empty runs none.
+        "runsCommand": [],
         "targets": {},
         "logPhases": {},
         "logSummary": {},

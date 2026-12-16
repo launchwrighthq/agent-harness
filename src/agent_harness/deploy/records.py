@@ -18,12 +18,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent_harness import HarnessError
 from agent_harness.config import git_common_dir
 from agent_harness.deploy.github import Job, Run, moment
 from agent_harness.deploy.phases import PhaseMap, verdict
+
+if TYPE_CHECKING:
+    from agent_harness.deploy.runs import LiveRun
 
 APPLIED = frozenset({"applied", "success", "deployed"})
 
@@ -48,13 +51,19 @@ class Record:
 
 @dataclass(frozen=True)
 class Entry:
-    """A run from CI, or a record shaped as a run, with its jobs."""
+    """A run from CI, or a record shaped as a run, with its jobs.
+
+    `live` is the record of `deploy.runsCommand` for this run. It gives the verdict.
+    """
 
     run: Run
     jobs: tuple[Job, ...]
     record: Record | None = None
+    live: LiveRun | None = None
 
     def verdict(self, pm: PhaseMap) -> str:
+        if self.live is not None:
+            return self.live.phrase()
         rec = self.record
         if rec is not None and not rec.jobs:
             if rec.status in APPLIED:
