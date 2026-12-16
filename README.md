@@ -124,6 +124,18 @@ Run them on devbox from the repository root:
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
 
+## Changes in 0.9.0
+
+The spec renderer reads standard CommonMark with a dialect of blocks and marks, and the deploy
+status reads the run store of a project, so a workstation deploy prints while it runs.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| CommonMark specs | `ah spec render` parses a spec as CommonMark with the vendored `markdown-it-py` and `mdurl` wheels. A dialect adds blocks (`telegram`, `device`, grouped code tabs), inline marks and lexers, and a project can add its own extensions. An older spec renders through the frozen parser of 0.8.4, which 0.10.0 removes. | [docs/spec.md](docs/spec.md) |
+| Deploy run store | `[deploy] runsCommand` names a command that prints the run records of the project as JSON (`lw deploy runs --json`). A record merges into the GitHub run of its CI run id, and a record with no CI run prints as a workstation deploy with its host. A running record prints "running at <step>", and a record with an old heartbeat prints "lost at <step>". | [docs/deploy.md](docs/deploy.md) |
+
+always-loaded rules: +0 bytes against v0.8.4
+
 ## Changes in 0.8.4
 
 A goal no longer loops on a stale audit when another session lands. Two Stop hooks no longer act on
