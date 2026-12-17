@@ -59,6 +59,74 @@ def test_names_the_failed_step_and_keeps_its_error_as_a_note() -> None:
     assert [s.seconds for s in live.steps] == [61, 4, None]
 
 
+def step_with(index: int, **fields: Any) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = record()["steps"]
+    steps[index] = {**steps[index], **fields}
+    return steps
+
+
+SEEDING = {"title": "Seeding tags", "progress": {"text": "Seeded 40 of 120", "at": "2026-11-12"}}
+
+
+def test_names_the_title_and_the_milestone_of_the_running_step() -> None:
+    steps = step_with(1, state="running", **SEEDING)
+
+    assert phrase(verdict="running", steps=steps) == (
+        "running at schema (Seeding tags): Seeded 40 of 120"
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "said"),
+    [
+        ({"title": "schema"}, "running at schema"),
+        ({"title": "Database migration"}, "running at schema (Database migration)"),
+        ({"progress": {"text": "applying 0013_slugs"}}, "running at schema: applying 0013_slugs"),
+    ],
+)
+def test_leaves_out_a_title_equal_to_the_step_name_and_a_missing_milestone(
+    fields: dict[str, Any], said: str
+) -> None:
+    steps = step_with(1, state="running", **fields)
+
+    assert phrase(verdict="running", steps=steps) == said
+
+
+def test_names_the_milestone_of_a_lost_run_before_its_heartbeat() -> None:
+    steps = step_with(1, state="running", **SEEDING)
+
+    assert phrase(verdict="lost", steps=steps) == (
+        "lost at schema: Seeded 40 of 120, last heartbeat 2026-11-12 17:05:10 UTC"
+    )
+
+
+def test_names_the_last_milestone_and_the_first_error_line_of_a_failed_step() -> None:
+    progress = {"text": "applying 0013_slugs", "at": "2026-11-12T17:05:00Z"}
+    error = "lw db migrate failed (exit 1)\nrelation tags exists"
+    steps = step_with(
+        1, state="failed", ms=4200, title="Database migration", progress=progress, error=error
+    )
+    (live,) = parse_live([record(verdict="failed", steps=steps)])
+
+    assert live.phrase() == (
+        'failed at schema after "applying 0013_slugs": lw db migrate failed (exit 1)'
+    )
+    assert live.notes() == [{"job": "schema", "text": error}]
+
+
+def test_gives_the_error_without_the_after_part_for_a_failed_step_with_no_milestone() -> None:
+    steps = step_with(1, state="failed", title="Database migration", error="lock held")
+
+    assert phrase(verdict="failed", steps=steps) == "failed at schema: lock held"
+
+
+@pytest.mark.parametrize("progress", ["Seeded 40", {"text": 40}, {"at": "2026-11-12"}])
+def test_reads_a_progress_field_without_a_text_as_no_milestone(progress: object) -> None:
+    steps = step_with(1, state="running", progress=progress)
+
+    assert phrase(verdict="running", steps=steps) == "running at schema"
+
+
 @pytest.mark.parametrize(
     ("states", "said"),
     [(["changed", "unchanged"], "deployed"), (["unchanged", "skipped"], "nothing to deploy")],

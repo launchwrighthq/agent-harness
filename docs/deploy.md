@@ -129,7 +129,9 @@ A record without `environment` belongs to the environment that its file stem nam
 `runsCommand` reads the run store of `lw deploy run`, which CI and every workstation write to. The
 command prints a JSON array of run records: `run`, `environment`, `commit`, `host`, `result`,
 `apply`, `startedAt`, `heartbeatAt`, `finishedAt`, `steps`, `releases`, `ci` and `verdict`. Each
-step has `name`, `kind`, `state`, `ms`, and an optional `summary` and `error`.
+step has `name`, `kind`, `state`, `ms`, and an optional `summary`, `error`, `title` and
+`progress`. `progress` is `{ text, at }`: the text and the time of the latest milestone of the
+step.
 
 | Record | Prints as |
 |---|---|
@@ -140,10 +142,17 @@ A GitHub run with no record prints as without the command. A queued CI run has n
 
 | Record verdict | Verdict |
 |---|---|
-| `running` | `running at <step>`: the step that runs, else the next queued step. |
-| `lost` | `lost at <step>, last heartbeat <time>`. The run stopped writing its heartbeat, for example on a closed laptop. |
-| `failed` | `failed at <step>`, with the error of the step under the run header. |
+| `running` | `running at <step> (<title>): <milestone>`: the step that runs, else the next queued step. The title shows when the step has one that differs from its name. The milestone shows when the step reported one. |
+| `lost` | `lost at <step>: <milestone>, last heartbeat <time>`. The run stopped writing its heartbeat, for example on a closed laptop. The milestone shows when the step reported one. |
+| `failed` | `failed at <step> after "<milestone>": <error>`, with the first line of the step error. A step with no milestone gives `failed at <step>: <error>`. The error also prints under the run header. |
 | `ok` | `deployed`, or `nothing to deploy` when every step reads `unchanged` or `skipped`. |
+
+For example, `running at seed-tags (Seeding tags): Seeded 40 of 120 categories` and
+`failed at migrate after "applying 0013_slugs": lw db migrate failed (exit 1)`.
+
+A record of an older framework has no `title` and no `progress` on any step. It prints as
+`running at <step>`, `lost at <step>, last heartbeat <time>` and `failed at <step>`, and the
+error of a failed step prints only under the run header.
 
 A command that fails, prints no JSON or prints a bad record gives one `problem:` line with the
 exit code and the first error line. The rest of the view still prints. With the default

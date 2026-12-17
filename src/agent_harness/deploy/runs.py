@@ -33,13 +33,27 @@ EXAMPLE = '["npx", "--no-install", "lw", "deploy", "runs"]'
 
 @dataclass(frozen=True)
 class RunStep:
-    """One step of a run record. `seconds` is None for a step that has not ended."""
+    """One step of a run record. `seconds` is None for a step that has not ended.
+
+    `progress` is the text of the latest milestone of the step. A record of an older framework
+    has no `title` and no `progress`.
+    """
 
     name: str
     state: str
     seconds: int | None
     summary: str = ""
     error: str = ""
+    title: str = ""
+    progress: str = ""
+
+    def label(self) -> str:
+        """The step name, then its title in parentheses when the title says more."""
+        return f"{self.name} ({self.title})" if self.title not in ("", self.name) else self.name
+
+    def milestone(self) -> str:
+        """`: <milestone>`, or nothing for a step that reported none."""
+        return f": {self.progress}" if self.progress else ""
 
 
 @dataclass(frozen=True)
@@ -59,30 +73,45 @@ class LiveRun:
     ci_run: str = ""
     url: str = ""
 
-    def current_step(self) -> str:
+    def current_step(self) -> RunStep | None:
         """The step that runs, else the next queued one, else the last one."""
         for state in ("running", "queued"):
-            found = next((s.name for s in self.steps if s.state == state), None)
+            found = next((s for s in self.steps if s.state == state), None)
             if found is not None:
                 return found
-        return self.steps[-1].name if self.steps else "the start"
+        return self.steps[-1] if self.steps else None
 
     def phrase(self) -> str:
-        """The verdict in the words of a CI run."""
+        """The verdict in the words of a CI run, with the latest milestone of its step."""
+        step = self.current_step()
         if self.verdict == "running":
-            return f"running at {self.current_step()}"
+            where = f"{step.label()}{step.milestone()}" if step else "the start"
+            return f"running at {where}"
         if self.verdict == "lost":
             beat = self.heartbeat or self.started
             when = beat.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC") if beat else "none"
-            return f"lost at {self.current_step()}, last heartbeat {when}"
+            where = f"{step.name}{step.milestone()}" if step else "the start"
+            return f"lost at {where}, last heartbeat {when}"
         if self.verdict == "failed":
-            failed = next((s.name for s in self.steps if s.state == "failed"), None)
-            return f"failed at {failed}" if failed else "failed, no step says where"
+            return self._failed()
         if not self.apply:
             return "planned"
         if self.steps and all(s.state in UNCHANGED for s in self.steps):
             return "nothing to deploy"
         return "deployed"
+
+    def _failed(self) -> str:
+        """`failed at <step> after "<milestone>": <error>`. A record of an older framework, with
+        no title and no milestone on any step, keeps `failed at <step>` and gives its error as
+        a note only."""
+        step = next((s for s in self.steps if s.state == "failed"), None)
+        if step is None:
+            return "failed, no step says where"
+        if not any(s.title or s.progress for s in self.steps):
+            return f"failed at {step.name}"
+        after = f' after "{step.progress}"' if step.progress else ""
+        error = _first(step.error)
+        return f"failed at {step.name}{after}" + (f": {error}" if error else "")
 
     def notes(self) -> list[dict[str, str]]:
         """The summary and the error of each step that gives one, in step order."""
@@ -170,12 +199,16 @@ def _step(row: Mapping[str, Any]) -> RunStep:
     seconds = None
     if state not in ("queued", "running") and isinstance(ms, int | float):
         seconds = round(ms / 1000)
+    found_progress = row.get("progress")
+    progress = found_progress.get("text") if isinstance(found_progress, Mapping) else None
     return RunStep(
         name=str(row.get("name") or ""),
         state=state,
         seconds=seconds,
         summary=str(row.get("summary") or ""),
         error=str(row.get("error") or ""),
+        title=str(row.get("title") or ""),
+        progress=progress if isinstance(progress, str) else "",
     )
 
 

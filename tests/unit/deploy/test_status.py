@@ -750,6 +750,42 @@ def test_prints_a_lost_run_with_its_step_and_last_heartbeat_in_the_history(
     ]
 
 
+def test_prints_the_title_and_milestone_of_a_running_record_in_the_verdict_line(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+    steps = run_record()["steps"]
+    steps[1] = {
+        **steps[1],
+        "title": "Seeding tags",
+        "progress": {"text": "Seeded 40 of 120 categories", "at": "2026-11-12T17:05:00Z"},
+    }
+
+    text = report_with_runs(tmp_path, [run_record(steps=steps)])
+
+    assert (
+        "  running at schema (Seeding tags): Seeded 40 of 120 categories. Moved: nothing\n"
+    ) in text
+
+
+def test_prints_the_last_milestone_and_the_error_of_a_failed_record_in_the_history(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+    steps = [dict(step) for step in CI_FAILED["steps"]]
+    steps[1] = {
+        **steps[1],
+        "title": "Database migration",
+        "progress": {"text": "applying 0013_slugs", "at": "2026-11-12T15:05:00Z"},
+    }
+    failed = {**CI_FAILED, "steps": steps}
+
+    doc = json.loads(report_with_runs(tmp_path, [failed], "--history", "2d", "--json"))
+
+    verdicts = {r["run"]: r["verdict"] for r in doc["environments"][0]["runs"]}
+    assert verdicts["19000000103"] == 'failed at schema after "applying 0013_slugs": lock held'
+
+
 def test_prints_a_failed_runs_command_as_one_problem_and_the_rest_of_the_view(
     tmp_path: Path,
 ) -> None:

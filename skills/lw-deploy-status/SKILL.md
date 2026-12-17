@@ -78,8 +78,9 @@ lacks the phase map. Do not guess which jobs deploy.
 | `served <surfaces> only` | A serving phase succeeded, but none of `deploy.phases.deployed`. The main surface did not move. |
 | `failed, no job says where` | The run failed with no job, for example a cancel before the first job. |
 | `deployed (rollback to <id>)` | A workstation record of a rollback. |
-| `running at <step>` (run record) | `lw deploy run` is in that step, or waits for it as the next queued step. |
-| `lost at <step>, last heartbeat <time>` | The run stopped writing its heartbeat in that step: a killed process or a closed laptop. Its lock stays. |
+| `running at <step> (<title>): <milestone>` (run record) | `lw deploy run` is in that step, or waits for it as the next queued step. The milestone is the latest one that the step reported. A step with no milestone, or a record of an older framework, prints `running at <step>`. |
+| `lost at <step>: <milestone>, last heartbeat <time>` | The run stopped writing its heartbeat in that step: a killed process or a closed laptop. Its lock stays. |
+| `failed at <step> after "<milestone>": <error>` (run record) | The step failed after that milestone, with the first line of its error. A step with no milestone gives `failed at <step>: <error>`. A record of an older framework gives `failed at <step>`. |
 
 ## Run records
 
