@@ -124,6 +124,18 @@ Run them on devbox from the repository root:
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
 
+## Changes in 0.9.1
+
+The deploy status names how far a deploy step got, and a landing that removes its worktree names
+its own exit.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Deploy milestones | A run record step can hold a `title` and its latest milestone (`progress`). `ah deploy-status` prints "running at <step> (<title>): <milestone>", a lost run names its milestone before the heartbeat, and a failed run prints "failed at <step> after \"<milestone>\": <error>". A record without these fields prints as before. | [docs/deploy.md](docs/deploy.md) |
+| Landing exit | With `removeWorktree = true`, the land command prints `land: exit 0` under `continue in <checkout>`. A shell that sat in the removed worktree fails its next command with exit 1 after a landing that exited 0; the skill starts the landing in a subshell from the base checkout. | [docs/hooks.md](docs/hooks.md) |
+
+always-loaded rules: +0 bytes against v0.9.0
+
 ## Changes in 0.9.0
 
 The spec renderer reads standard CommonMark with a dialect of blocks and marks, and the deploy
