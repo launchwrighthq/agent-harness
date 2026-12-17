@@ -167,6 +167,50 @@ def test_refuses_a_script_link_in_the_standfirst() -> None:
         body_of(HEAD + "See [x](javascript:y).\n\n## S\n")
 
 
+@pytest.mark.parametrize(
+    ("block", "tag"),
+    [
+        ("1. One.\n2. Two.\n", "<ol>"),
+        ("- One.\n- Two.\n", "<ul>"),
+        ("| A |\n|---|\n| b |\n", "<table>"),
+        ("> Quote.\n", "<blockquote>"),
+        ("```\ncode\n```\n", "<pre"),
+    ],
+)
+def test_a_block_above_the_first_section_starts_the_body(block: str, tag: str) -> None:
+    html, _ = render_with_template(
+        HEAD + "Lead.\n\n" + block + "\nAfter.\n\n## S\n", "docs/specs/a.md", SHELL, LAYOUT
+    )
+    parts = html.split("|")
+
+    assert parts[5] == "Lead."
+    assert tag in parts[9]
+    assert parts[9].index(tag) < parts[9].index("After.") < parts[9].index("S</h2>")
+
+
+def test_an_image_above_the_first_section_renders_in_the_body() -> None:
+    html, _ = render_with_template(
+        HEAD + "Lead.\n\n![Board](assets/b.svg)\n\n## S\n", "docs/specs/a.md", SHELL, LAYOUT
+    )
+    parts = html.split("|")
+
+    assert parts[5] == "Lead."
+    assert '<img src="../assets/b.svg"' in parts[9]
+
+
+def test_a_header_of_prose_paragraphs_stays_one_standfirst() -> None:
+    html, _ = render_with_template(
+        HEAD + "One **two**.\n\nThree.\n\n## S\n", "docs/specs/a.md", SHELL, LAYOUT
+    )
+
+    assert html.split("|")[5] == "One <strong>two</strong>. Three."
+
+
+def test_a_block_in_the_header_keeps_the_source_line_of_an_error() -> None:
+    with pytest.raises(SpecError, match=r"^docs/specs/a\.md:8: a link must be a relative path"):
+        body_of(HEAD + "Lead.\n\n- [x](javascript:y)\n\n## S\n")
+
+
 def test_renders_relative_fragment_asset_and_web_links() -> None:
     hrefs = ["b.md", "../c/d.md#s", "#top", "assets/e.pdf", "https://x.test", "mailto:a@x.example"]
     expected = [

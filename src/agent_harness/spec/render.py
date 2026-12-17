@@ -82,6 +82,9 @@ COMMENT_LINE_RE = js_re(r"^\s*<!--<DOT>*-->\s*\Z")
 TAIL_COMMENT_RE = js_re(r"-->\s*\Z")
 DATE_PREFIX_RE = js_re(r"^(\d{4}-\d{2}-\d{2})-")
 TITLE_RE = js_re(r"^#\s")
+# A header line that opens a block: a list item, an image, a table, a quote or a fence. The
+# standfirst is one paragraph of prose, so the body starts at such a line.
+HEADER_BLOCK_RE = re.compile(r"^ {0,3}(?:[-*+]\s|\d{1,9}[.)]\s|!\[|\||>|```|~~~)")
 EXTENSION_RE = js_re(r"\.[^./]*\Z")
 # A tag that carries the group attribute. Code text that shows such a tag holds `&lt;`.
 GROUP_MARKUP_RE = re.compile(rf'<[a-z]+ [^>]*{re.escape(tabs.GROUP_ATTR)}="')
@@ -314,10 +317,19 @@ def parse_head(
     dialect: Dialect | None = None,
 ) -> tuple[Head, int]:
     """The H1, the fields and the standfirst, and the index of the first body line. The header
-    is everything above the first `##`."""
+    is everything above the first `##`. Its first block line and the lines after it start the
+    body."""
     end = next((n for n, line in enumerate(lines) if line.startswith("##")), len(lines))
+    fields = head_fields(lines[:end], source, domain_of(source, layout))
+    end = next(
+        (
+            n
+            for n, line in enumerate(lines[:end])
+            if n not in fields.consumed and HEADER_BLOCK_RE.match(line)
+        ),
+        end,
+    )
     header = lines[:end]
-    fields = head_fields(header, source, domain_of(source, layout))
     text, line = standfirst_text(header, fields, source, asset_check, warnings)
     missing = None if warnings is None else asset_check
     prefix = asset_prefix_for(source, layout)

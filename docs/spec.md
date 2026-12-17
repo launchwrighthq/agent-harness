@@ -139,7 +139,9 @@ page uses it.
 The renderer reads a source in three steps:
 
 1. It reads the header block above the first `##`: the H1, `Date:`, `Status:`, the optional
-   `Subject:` and `Range:` fields and the standfirst.
+   `Subject:` and `Range:` fields and the standfirst. The standfirst is the prose above the first
+   list item, image, table, quote or fence of the header. That line and the lines after it
+   start the body, so a deliverables list renders as a list and a board at the body width.
 2. markdown-it-py parses the body with the `commonmark` preset, with `table` and `strikethrough`
    on.
 3. The renderer walks the tokens and writes the page. A fence goes to a block kind or to the code
