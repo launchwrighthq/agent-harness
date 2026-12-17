@@ -126,11 +126,12 @@ devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chro
 
 ## Changes in 0.9.2
 
-The header of a spec page keeps its lists and images out of the standfirst.
+The header of a spec page keeps its lists and images out of the standfirst, and fits the width.
 
 | Change | Keys and commands | Details |
 |---|---|---|
 | Header blocks | `ah spec render` starts the body at the first list item, image, table, quote or fence above the first `##`. A deliverables list renders as a list, and a board above the first section takes the body width, so the page has no horizontal scroll. An image inline in the standfirst gets `max-width:100%`. | [docs/spec.md](docs/spec.md) |
+| Long status chip | A long `superseded-by` status wraps inside its chip. It pushed the page into a horizontal scroll before. | [docs/spec.md](docs/spec.md) |
 
 always-loaded rules: +0 bytes against v0.9.1
 
