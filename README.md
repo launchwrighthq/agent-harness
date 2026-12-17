@@ -124,6 +124,16 @@ Run them on devbox from the repository root:
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
 
+## Changes in 0.9.2
+
+The header of a spec page keeps its lists and images out of the standfirst.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Header blocks | `ah spec render` starts the body at the first list item, image, table, quote or fence above the first `##`. A deliverables list renders as a list, and a board above the first section takes the body width, so the page has no horizontal scroll. An image inline in the standfirst gets `max-width:100%`. | [docs/spec.md](docs/spec.md) |
+
+always-loaded rules: +0 bytes against v0.9.1
+
 ## Changes in 0.9.1
 
 The deploy status names how far a deploy step got, and a landing that removes its worktree names
