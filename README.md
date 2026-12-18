@@ -124,6 +124,16 @@ Run them on devbox from the repository root:
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
 
+## Changes in 0.9.3
+
+The deploy status reads its sources at the same time.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Parallel reads | `ah deploy-status` reads the CI runs of each workflow, the `runsCommand` output and the serving targets at once, and keeps the order of its report. An error of the repository check still comes first. | [docs/deploy.md](docs/deploy.md) |
+
+always-loaded rules: +0 bytes against v0.9.2
+
 ## Changes in 0.9.2
 
 The header of a spec page keeps its lists and images out of the standfirst, and fits the width.
