@@ -258,16 +258,21 @@ def all_runs(ctx: Context) -> list[Run]:
     names = workflows(ctx.section)
     if not names or ctx.github is None:
         return []
-    ctx.github.check_repo()
+    github = ctx.github
     runs: list[Run] = []
     missing: list[str] = []
-    for name in names:
-        try:
-            runs.extend(ctx.github.runs(name))
-        except HarnessError as error:
-            if not ctx.default_workflows or not WORKFLOW_MISSING.search(str(error)):
-                raise
-            missing.append(name)
+    with ThreadPoolExecutor(max_workers=FETCH_LANES) as pool:
+        visible = pool.submit(github.check_repo)
+        lists = [(name, pool.submit(github.runs, name)) for name in names]
+        # A repository the account cannot see fails every list too. Its own error says why.
+        visible.result()
+        for name, listed in lists:
+            try:
+                runs.extend(listed.result())
+            except HarnessError as error:
+                if not ctx.default_workflows or not WORKFLOW_MISSING.search(str(error)):
+                    raise
+                missing.append(name)
     if missing and len(missing) == len(names):
         raise NoDeployWorkflow(
             "deploy-status: no deploy workflow configured. deploy.ci.workflows keeps its default"
@@ -276,7 +281,7 @@ def all_runs(ctx: Context) -> list[Run]:
             " workflows."
         )
     if not runs:
-        ctx.github.check_auth()
+        github.check_auth()
     runs.sort(key=lambda r: r.created.isoformat() if r.created else "", reverse=True)
     return runs
 
@@ -865,15 +870,6 @@ def report(
             known = ", ".join(e.name for e in ctx.envs if e.rules) or "none"
             raise HarnessError(f"--env {args.env} is not in deploy.environments (known: {known})")
     command = runs_command(ctx.section)
-    try:
-        runs = all_runs(ctx)
-    except NoDeployWorkflow as notice:
-        if not command:
-            print_notice(out, notice, hours, args.json)
-            return 0
-        # A project that deploys from workstations only has a runs command and no workflow.
-        runs = []
-    ctx.live, ctx.live_problems = read_live(command, root, ctx.run)
     folder = ctx.section.get("records") or ""
     if not isinstance(folder, str):
         raise HarnessError("deploy.records must be a folder path")
@@ -881,8 +877,24 @@ def report(
     version_key = ctx.section.get("recordVersion") or ""
     if not isinstance(digest_key, str) or not isinstance(version_key, str):
         raise HarnessError("deploy.recordDigest and deploy.recordVersion must be dotted keys")
-    records = read_records(record_folders(root, folder), digest_key, version_key)
-    readings = read_targets(ctx.section, root, ctx.run, ctx.fetch, ctx.versions.commit_versions())
+    # The CI runs, the runs command and the targets are independent reads of seconds each.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        listed = pool.submit(all_runs, ctx)
+        live = pool.submit(read_live, command, root, ctx.run)
+        targets = pool.submit(
+            read_targets, ctx.section, root, ctx.run, ctx.fetch, ctx.versions.commit_versions()
+        )
+        try:
+            runs = listed.result()
+        except NoDeployWorkflow as notice:
+            if not command:
+                print_notice(out, notice, hours, args.json)
+                return 0
+            # A project that deploys from workstations only has a runs command and no workflow.
+            runs = []
+        ctx.live, ctx.live_problems = live.result()
+        records = read_records(record_folders(root, folder), digest_key, version_key)
+        readings = targets.result()
     views: list[dict[str, Any]] = []
     for env in chosen:
         if hours is None:

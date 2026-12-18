@@ -2,6 +2,7 @@ import io
 import json
 import re
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -484,7 +485,13 @@ def test_reads_a_history_window_in_hours_or_days(text: str, hours: int) -> None:
 def test_names_the_gh_account_when_it_cannot_see_the_repository(tmp_path: Path) -> None:
     write_config(tmp_path, FIVE_PHASE_CONFIG)
     route = "api repos/{owner}/{repo}"
-    gh = FakeGh(failures={route: "gh api exited 1: gh: Not Found (HTTP 404)"})
+    # GitHub answers 404 for both, and the run list then blames the workflow.
+    gh = FakeGh(
+        failures={
+            route: "gh api exited 1: gh: Not Found (HTTP 404)",
+            "run list": "gh run list exited 1: HTTP 404: workflow deploy.yml not found",
+        }
+    )
 
     with pytest.raises(HarnessError) as refused:
         run_report(tmp_path, gh=gh)
@@ -493,7 +500,6 @@ def test_names_the_gh_account_when_it_cannot_see_the_repository(tmp_path: Path) 
         "the active gh account cannot see the repository of this checkout. Check the gh identity"
         " of this project"
     )
-    assert ["run", "list"] not in [call[:2] for call in gh.calls]
 
 
 WORKFLOW_404 = "gh run list exited 1: HTTP 404: workflow deploy.yml not found on the default branch"
@@ -679,6 +685,32 @@ def test_prints_the_link_and_the_error_of_a_merged_run(tmp_path: Path) -> None:
         "  schema: lock held\n"
     ) in text
     assert "  failed at schema. Moved: image\n" in text
+
+
+def test_reads_the_ci_runs_the_runs_command_and_the_targets_at_the_same_time(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, RUNS_CONFIG)
+    # Each of the three reads waits here for the other two, so reads in turn break the barrier.
+    meet = threading.Barrier(3, timeout=10)
+    gh = FakeGh()
+
+    def listed(args: list[str]) -> str:
+        if args[:2] == ["run", "list"]:
+            meet.wait()
+        return gh(args)
+
+    def commands(args: list[str], cwd: Path, seconds: float) -> Done:
+        meet.wait()
+        if args[:3] == ["lw", "deploy", "runs"]:
+            return Done(0, json.dumps([CI_FAILED]), "")
+        return lw_status([])
+
+    out = io.StringIO()
+    assert report(["--json"], tmp_path, out, gh=listed, run=commands, now=NOW) == 0
+
+    (env,) = json.loads(out.getvalue())["environments"]
+    assert env["latest"]["verdict"] == "failed at schema"
 
 
 def test_prints_a_record_with_no_ci_run_as_a_workstation_run_with_its_host(

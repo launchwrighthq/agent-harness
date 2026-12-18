@@ -147,11 +147,11 @@ def test_makes_only_read_calls(project: Path) -> None:
     run_ah(project, "--json")
 
     calls = (project.parent / "calls.log").read_text().splitlines()
-    assert calls[:2] == [
+    assert {
         "gh api repos/{owner}/{repo} --jq .full_name",
         "gh run list --workflow=deploy.yml --limit 200 --json attempt,conclusion,createdAt,"
         "databaseId,displayTitle,event,headBranch,headSha,startedAt,status,updatedAt,workflowName",
-    ]
+    } <= set(calls)
     reads = (
         "gh api repos/{owner}/{repo} --jq .full_name",
         "gh run list ",

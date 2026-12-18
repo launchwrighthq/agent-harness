@@ -22,6 +22,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,9 @@ URL_KEY = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # Seconds that one node or URL may take to answer, when the target sets no `timeout`.
 READ_TIMEOUT = 20
+
+# Targets read at once.
+TARGET_LANES = 8
 
 # A CDN such as Cloudflare refuses the default `Python-urllib/<version>` agent with HTTP 403.
 USER_AGENT = "agent-harness-deploy-status"
@@ -157,12 +161,19 @@ def read_targets(
     targets = section.get("targets") or {}
     if not isinstance(targets, Mapping):
         raise HarnessError("deploy.targets must be a table")
-    out: list[Reading] = []
     for name, spec in targets.items():
         if not isinstance(spec, Mapping):
             raise HarnessError(f"deploy.targets.{name} must be a table")
-        out.append(read_target(str(name), spec, root, run, fetch, commit_version))
-    return out
+    if not targets:
+        return []
+    # Each target is its own command or request, so the targets read at the same time.
+    with ThreadPoolExecutor(max_workers=min(len(targets), TARGET_LANES)) as pool:
+        return list(
+            pool.map(
+                lambda item: read_target(str(item[0]), item[1], root, run, fetch, commit_version),
+                targets.items(),
+            )
+        )
 
 
 def read_target(
