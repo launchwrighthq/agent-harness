@@ -18,6 +18,7 @@ from agent_harness.env import (
     command_keys,
     declarations,
     envfile,
+    families,
     generate,
     layout,
     masking,
@@ -116,9 +117,9 @@ def cmd_status(ctx: Context, argv: list[str]) -> int:
     if args.flags.get("--matrix"):
         return status_matrix(ctx, [path for path in files if path.is_file()])
     master = ctx.master
-    master_keys = envfile.read(master).key_names() if master.is_file() else None
-    if master_keys is not None:
-        ctx.out(f"{ctx.show(master)}: {len(master_keys)} keys (the master)")
+    master_env = envfile.read(master) if master.is_file() else None
+    if master_env is not None:
+        ctx.out(f"{ctx.show(master)}: {len(master_env.key_names())} keys (the master)")
     else:
         ctx.out(f"{ctx.show(master)}: no master")
     for path in files:
@@ -132,11 +133,15 @@ def cmd_status(ctx: Context, argv: list[str]) -> int:
         extra: list[str] = []
         # The master of a file is its own pair template when it has one, as in check and layout.
         own = ctx.own_template(path)
-        expected = envfile.read(own).key_names() if own is not None else master_keys
+        expected_env = envfile.read(own) if own is not None else master_env
         against = ctx.show(own) if own is not None else "the master"
-        if expected is not None:
+        if expected_env is not None:
+            expected = expected_env.key_names()
+            named = expected_env.family_names()
             missing = [k for k in expected if k not in values]
-            extra = [k for k in values if k not in expected]
+            extra = [
+                k for k in values if k not in expected and families.member_of(k, named) is None
+            ]
             parts += [
                 f"{len(missing)} missing against {against}",
                 f"{len(extra)} not in {against}",

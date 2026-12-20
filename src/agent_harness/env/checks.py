@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from agent_harness.env import envfile, layout, readers
+from agent_harness.env import envfile, families, layout, readers
 from agent_harness.env.args import expect, parse_args
 from agent_harness.env.context import Context
 
@@ -27,17 +27,21 @@ def environment_of(name: str) -> str:
 
 
 def known_keys(ctx: Context) -> tuple[set[str], bool]:
-    """The keys that a master, a template or `declarationsCommand` names, and whether
-    declarations are configured."""
+    """The keys and the key families that a master, a template or `declarationsCommand` names,
+    and whether declarations are configured."""
     names: set[str] = set(ctx.keys_of_command())
     for path in [ctx.master, *ctx.templates(), *ctx.extra_masters()]:
         if path.is_file():
-            names.update(envfile.read(path).key_names())
+            env = envfile.read(path)
+            names.update(env.key_names())
+            names.update(env.family_names())
     return names, bool(ctx.settings.get("declarations"))
 
 
 def is_declared(ctx: Context, key: str, names: set[str], declared: bool) -> bool:
-    return key in names or (declared and ctx.declarations().find(key) is not None)
+    if key in names or families.member_of(key, names) is not None:
+        return True
+    return declared and ctx.declarations().find(key) is not None
 
 
 def read_findings(ctx: Context, names: set[str], declared: bool) -> list[str]:

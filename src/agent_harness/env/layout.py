@@ -11,10 +11,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent_harness.env import families
 from agent_harness.env.envfile import OTHER_HEADER, Block, Entry, EnvFile
 
 MASTER = ".env.example"
-KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*(?:<n>[A-Za-z0-9_]*)?)=(.*)$")
 RULE_CHARS = re.compile(r"[─═=]|-{2,}")
 INLINE_COMMENT = re.compile(r"\s#")
 # These live files take their own `.example` as master even when the root master holds a key of
@@ -36,6 +37,40 @@ def is_env_name(name: str) -> bool:
 
 def is_template(name: str) -> bool:
     return name.endswith(".example")
+
+
+# The sort order of a key in its master block. A fixed key at rank r sorts as (r, 0, 0). The
+# member n of a family sorts as (start, n, r): `start` is the rank of the first placeholder of
+# the run of placeholders that holds its family, so the members of one number stay together.
+Order = tuple[int, int, int]
+
+
+class Homes:
+    """The master block and the sort order of each key, family members included."""
+
+    def __init__(self, blocks: Sequence[tuple[str, Sequence[str]]]) -> None:
+        self.named: dict[str, tuple[int, Order]] = {}
+        self.families: dict[str, tuple[int, int, int]] = {}
+        for block_rank, (_, keys) in enumerate(blocks):
+            start = -1
+            for rank, key in enumerate(keys):
+                if families.is_family(key):
+                    start = rank if start < 0 else start
+                    self.families.setdefault(key, (block_rank, start, rank))
+                    self.named.setdefault(key, (block_rank, (start, 0, rank)))
+                else:
+                    start = -1
+                    self.named.setdefault(key, (block_rank, (rank, 0, 0)))
+
+    def of(self, key: str) -> tuple[int, Order] | None:
+        """The block rank and the sort order of `key`, or None when the master has no home."""
+        if key in self.named:
+            return self.named[key]
+        found = families.member_of(key, self.families)
+        if found is None:
+            return None
+        block_rank, start, rank = self.families[found[0]]
+        return block_rank, (start, found[1], rank)
 
 
 @dataclass
@@ -182,6 +217,9 @@ class FileCheck:
     def classify(self, block: LayoutBlock, index: int, end: int) -> None:
         line, number = self.lines[index], index + 1
         if match := KEY_LINE.match(line):
+            if families.is_family(match.group(1)) and not (self.master or self.public):
+                self.add(number, "L3", f"the family line {match.group(1)} in a plain file")
+                return
             block.keys.append((match.group(1), number))
             if INLINE_COMMENT.search(match.group(2)):
                 self.add(number, "L7", f"key {match.group(1)} carries an inline comment")
@@ -209,11 +247,8 @@ class FileCheck:
 def check_order(plain: FileCheck, master: FileCheck) -> None:
     """L4: the plain file's headers and keys follow the master's, and add none."""
     headers = {block.header: rank for rank, block in enumerate(master.blocks) if block.header}
-    home: dict[str, tuple[str, int]] = {}
-    for block in master.blocks:
-        for rank, (key, _) in enumerate(block.keys):
-            if block.header:
-                home.setdefault(key, (block.header, rank))
+    named = [(b.header, [key for key, _ in b.keys]) for b in master.blocks if b.header]
+    homes = Homes(named)
     last_header = -1
     for block in plain.blocks:
         if block.header is not None:
@@ -231,18 +266,19 @@ def check_order(plain: FileCheck, master: FileCheck) -> None:
                 )
             else:
                 last_header = headers[block.header]
-        last_key = -1
+        last_key: Order | None = None
         for key, number in block.keys:
-            if key not in home:
+            home = homes.of(key)
+            if home is None:
                 plain.add(number, "L4", f"key {key} is not in the master")
                 continue
-            header, rank = home[key]
+            header, order = named[home[0]][0], home[1]
             if header != block.header:
                 plain.add(number, "L4", f"key {key} belongs under '{header[2:]}' in the master")
-            elif rank <= last_key:
+            elif last_key is not None and order <= last_key:
                 plain.add(number, "L4", f"key {key} is out of the master's key order")
             else:
-                last_key = rank
+                last_key = order
 
 
 def key_names(check: FileCheck) -> set[str]:
@@ -298,12 +334,9 @@ def check_texts(
 class Shape:
     blocks: list[tuple[str, list[str]]] = field(default_factory=list)
 
-    def home(self, key: str) -> tuple[int, int] | None:
-        """The block rank and key rank of `key`, or None when the master does not name it."""
-        for block_rank, (_, keys) in enumerate(self.blocks):
-            if key in keys:
-                return block_rank, keys.index(key)
-        return None
+    def home(self, key: str) -> tuple[int, Order] | None:
+        """The block rank and sort order of `key`, or None when the master has no home for it."""
+        return Homes(self.blocks).of(key)
 
     def header_rank(self, header: str) -> int | None:
         for rank, (name, _) in enumerate(self.blocks):
@@ -374,7 +407,7 @@ def put(env: EnvFile, key: str, lines: list[str], shape: Shape | None) -> str:
             env.blocks.append(other)
         other.items.append(new)
         return "added"
-    block_rank, key_rank = home
+    block_rank, order = home
     header = shape.blocks[block_rank][0]
     block = next((b for b in env.blocks if b.header == header), None)
     if block is None:
@@ -389,14 +422,10 @@ def put(env: EnvFile, key: str, lines: list[str], shape: Shape | None) -> str:
                 at = index
                 break
         env.blocks.insert(at, block)
-    master_keys = shape.blocks[block_rank][1]
     at = len(block.items)
     for index, item in enumerate(block.items):
-        if (
-            isinstance(item, Entry)
-            and item.key in master_keys
-            and master_keys.index(item.key) > key_rank
-        ):
+        placed = shape.home(item.key) if isinstance(item, Entry) else None
+        if placed is not None and placed[0] == block_rank and placed[1] > order:
             at = index
             break
     block.items.insert(at, new)
@@ -413,13 +442,19 @@ def reorder(env: EnvFile, shape: Shape) -> tuple[EnvFile, list[str]]:
     for entry in env.entries():
         last[entry.key] = entry
     out = EnvFile()
-    placed: set[str] = set()
-    for header, keys in shape.blocks:
-        items: list[str | Entry] = [last[k] for k in keys if k in last and k not in placed]
-        placed.update(k for k in keys if k in last)
+    homes = Homes(shape.blocks)
+    placed: dict[int, list[tuple[Order, str]]] = {}
+    extra: list[str] = []
+    for key in last:
+        home = homes.of(key)
+        if home is None:
+            extra.append(key)
+        else:
+            placed.setdefault(home[0], []).append((home[1], key))
+    for block_rank, (header, _) in enumerate(shape.blocks):
+        items: list[str | Entry] = [last[key] for _, key in sorted(placed.get(block_rank, []))]
         if items:
             out.blocks.append(Block([header, *items]))
-    extra = [key for key in last if key not in placed]
     if extra:
         out.blocks.append(Block([OTHER_HEADER, *[last[k] for k in extra]]))
     return out, extra

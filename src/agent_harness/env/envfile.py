@@ -21,9 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_harness import HarnessError
+from agent_harness.env import families
 
 KEY_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+# A key name, or the name of a key family with its `<n>` placeholder (families.py).
+ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*(?:<n>[A-Za-z0-9_]*)?)=")
 
 PEM = re.compile(r"^-----BEGIN [A-Z0-9 ]+-----\n[\s\S]*\n-----END [A-Z0-9 ]+-----\n?$")
 FOLDED_PEM = re.compile(r"^-----BEGIN [A-Z0-9 ]+-----\\n[\s\S]*\\n-----END [A-Z0-9 ]+-----(\\n)?$")
@@ -73,8 +75,14 @@ class EnvFile:
         return {entry.key: entry.value for entry in self.entries()}
 
     def key_names(self) -> list[str]:
-        """The key names in file order, each once."""
-        return list(dict.fromkeys(entry.key for entry in self.entries()))
+        """The key names in file order, each once. A family placeholder line is no key."""
+        names = (entry.key for entry in self.entries() if not families.is_family(entry.key))
+        return list(dict.fromkeys(names))
+
+    def family_names(self) -> list[str]:
+        """The family placeholders in file order, such as `API_TOKEN_<n>`."""
+        names = (entry.key for entry in self.entries() if families.is_family(entry.key))
+        return list(dict.fromkeys(names))
 
     def find(self, key: str) -> tuple[Block, Entry] | None:
         """The last entry of `key` and its block."""

@@ -229,6 +229,33 @@ comment line in it at another place is an L6 finding. Each other plain file, suc
 `.env.local`, holds no comment line. Without a master file, the declarations give the blocks and
 the order.
 
+### Key families
+
+A master names a numbered key family once, with `<n>` in the key name. A tool that reads the
+keys by pattern can then add the next member with no change to the master:
+
+```text
+# Cloudflare
+# The main account's id and token.
+CLOUDFLARE_ACCOUNT_ID_MAIN=
+CLOUDFLARE_ACCOUNT_TOKEN_MAIN=
+# Each further account's id and token, numbered from 1.
+CLOUDFLARE_ACCOUNT_ID_<n>=
+CLOUDFLARE_ACCOUNT_TOKEN_<n>=
+```
+
+- The members of `CLOUDFLARE_ACCOUNT_ID_<n>` are `CLOUDFLARE_ACCOUNT_ID_1`,
+  `CLOUDFLARE_ACCOUNT_ID_2` and up. The number starts at 1 and has no leading zero. A key that
+  the master names in full, such as `CLOUDFLARE_ACCOUNT_ID_MAIN`, stays a key of its own.
+- A member belongs in the block of its family line. In another block it is an L4 finding.
+- Family lines that follow each other form one group. Its members sort by number first, then by
+  the order of the family lines: `ID_1`, `TOKEN_1`, `ID_2`, `TOKEN_2`. Another order is an L4
+  finding.
+- A template (`.example`) may hold a family line. A live file holding one is an L3 finding.
+- `layout --fix`, `set`, `copy` and `move` place a member in its family block in that order, not
+  under `# Other`. `status` and `check` count a member as a key of its master. `keys`, `init` and
+  `template` leave the family line out.
+
 ## Stores
 
 `[env.store]` names the one store. A `{env}` in a name is the environment.
