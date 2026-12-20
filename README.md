@@ -124,6 +124,16 @@ Run them on devbox from the repository root:
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
 
+## Changes in 0.9.4
+
+An env master can name a numbered key family once.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Key families | A master line such as `CLOUDFLARE_API_TOKEN_<n>=` names the members `CLOUDFLARE_API_TOKEN_1`, `CLOUDFLARE_API_TOKEN_2` and up. `ah env layout` takes a member as a key of the family's block, sorted by number and then by family order. A live file that holds the family line is an L3 finding. `layout --fix`, `set`, `copy` and `move` place a member in its family block. `status` and `check` count it as a master key. | [docs/env.md](docs/env.md) |
+
+always-loaded rules: +0 bytes against v0.9.3
+
 ## Changes in 0.9.3
 
 The deploy status reads its sources at the same time.
