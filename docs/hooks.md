@@ -8,15 +8,15 @@ the config keys it reads, the manifest format and the limits of the guards.
 
 | Hook | Events | What it does |
 |---|---|---|
-| `workspace-guard` | PreToolUse (Bash) | Refuses a git mutation of another session's checkout, `git stash`, whole-tree staging, a ref-only move, a reflog expiry, an `ext::` URL and every git command that is not a simple shape. |
+| `workspace-guard` | PreToolUse (Bash) | Refuses a git change of another session's checkout, a git change that hides in a loop, a runner or a substitution, a command that would lose work, `git stash`, whole-tree staging, a ref-only move, a reflog expiry and an `ext::` URL. Asks before `gh repo delete`. A git command that only reads passes. See [Git commands](#git-commands). |
 | `deny-foreign-branch-moves` | PreToolUse (Bash) | Refuses a ref-only move of a branch that another worktree has checked out. |
 | `worktree-path-guard` | PreToolUse (Bash) | Refuses `git worktree add` at a path other than `.claude/worktrees/<name>`. `ah worktree add <name>` makes a worktree there, so every guard lets it pass. |
 | `deny-env-reads` | PreToolUse (Bash and the file tools) | Refuses any tool call that names a guarded credential file, and refuses every env file but a `.example` and a plain env file (`plainEnvFiles`) to the file tools. |
-| `bash-read-guard` | PreToolUse (Bash) | Refuses a shell reader (`cat`, `grep`, `sed`, ...) of an env, key or credential file. A plain env file (`plainEnvFiles`) passes. |
+| `bash-read-guard` | PreToolUse (Bash) | Refuses a shell reader (`cat`, `grep`, `sed`, ...) of an env, key or credential file. A general pattern such as `*` is refused only when it matches such a file on disk. A plain env file (`plainEnvFiles`) passes. |
 | `env-drift` | SessionStart | Says when a local env file holds edits that a secret store has not received. |
 | `worktree-sweep` | SessionStart, SessionEnd | Does nothing until `branches.autoApply.staleHours` is above 0. Then it starts the worktree sweep as a process of its own, at most once per `branches.autoApply.everyMinutes`. An error prints one line, and the hook exits 0. See [work.md](work.md). Codex runs it on SessionStart only. |
-| `load-memory` | SessionStart, PreToolUse | Injects the memory index once per session, keyed on the session id. |
-| `prompt-directives` | UserPromptSubmit | Turns prompt flags (`-u`, `-e`, `-d`) and an embedded `/lw-goal-spec` into added context. A command after a quote mark or a backtick is a quote and adds nothing. |
+| `load-memory` | SessionStart | Injects the memory index at the start of a session, once per session id. |
+| `prompt-directives` | UserPromptSubmit | Turns prompt flags and an embedded `/lw-goal-spec` into added context. By default, `-u` asks for the most reasoning, and the agent tells the user to type `ultrathink` when the prompt lacks it, because hook text does not raise the effort level. `-e` asks to weigh the evidence first, and `-d` asks for a simple, short answer. A command after a quote mark or a backtick is a quote and adds nothing. |
 | `render-spec` | PostToolUse, Stop | Renders a changed spec to its HTML page (see `docs/spec.md`). |
 | `goal-spec` | Stop | Holds a turn open until the saved spec audit shows zero open rows. A goal that cannot finish parks and holds no later turn: 8 work holds per set of waiting rows with no progress, a question to the operator, 30 holds, or 48 hours with no progress (see `docs/spec.md`). |
 | `reply-row-ids` | Stop | Holds a turn once when its reply names a row ID such as `R4` with no words that say what the row is, or when a table cell points at another row. See "Row IDs in a reply". |
@@ -58,9 +58,11 @@ main checkout comes from the worktree's `.git` file, with no git command. The ha
 merge the base branch into it once.
 
 A guard prints a PreToolUse `deny` or `ask`, or prints nothing. An `allow` from a PreToolUse hook
-would bypass the permission rules, so no guard prints one. Only an env engine step that can put
-a value in the context gets an `ask` (see below). Nothing shows that Codex honors an `ask`, so
-the Codex adapter turns it into a `deny` that keeps the reason of the hook.
+would bypass the permission rules, so no guard prints one. Two things get an `ask`: `gh repo delete`,
+and an env engine step that can put a value in the context (see below). Nothing shows that Codex
+honors an `ask`, so the Codex adapter turns it into a `deny` that keeps the reason of the hook.
+
+`ah refusals` counts the Bash calls that the hooks of a project refused ([work.md](work.md)).
 
 ## Config keys
 
@@ -80,6 +82,8 @@ guards with the defaults.
 | `land.defaultGate` | `lw-land` | Default `"full"`. The mode of a landing when `LAND_GATE` is unset or 1. The value `none` is refused. |
 | `land.explainCommand` | `lw-land` | Default `""`. A command that runs when a red gate stops the landing. It runs with `bash -c` in the worktree root, with `LAND_GATE_LOG` (the path of the gate log) and `LAND_ROOT` (the worktree root) in its environment. The land command prints its output before the log tail. Its exit code never changes the exit code of the landing. |
 | `land.removeWorktree` | `lw-land` | Default `false`. With `true`, a landing that succeeded removes its branch worktree and deletes the landed branch as its last step, then prints `continue in <base checkout>` and `exit 0`. Start such a landing from the base checkout in a subshell, `cd <base checkout> && (cd <worktree> && bash .claude/skills/lw-land/land.sh)`, or the calling shell loses its folder and fails its next command with exit 1. The worktree stays, with one line that says why, when it holds a changed or untracked file, or an ignored file that is neither under a folder name of `branches.rebuildable` nor a spec page. The main checkout always stays. A value other than `true` and `false` stops the landing at exit 5 before the merge. |
+| `land.gateFiles` | `lw-land` | Default `[".github/workflows/**", ".agents/harness.toml"]`. The files that decide what passes, as globs from the repository root. `*` matches inside one name, and `**` matches any depth. After a landing, the land command prints `land: gate file changed: <path>` for each one that the landing changed, added, moved or removed. The landing goes on, and the report names them. `[]` turns it off. A value that is no list of strings stops the landing at exit 5 before the merge. |
+| `verifySkill` | `lw-goal-spec`, `lw-spec-audit` | Default `""`. The skill that checks the running app of the project. Empty means that the project has none. |
 | `workspace.worktreesOnly` | `workspace-guard` | Also refuse a git mutation in the main checkout. |
 | `workspace.gitConfigAllow` | `workspace-guard` | The keys `git -c` may set in an agent command. |
 | `workspace.repos` | `workspace-guard` | Default `["../*"]`, every sibling repository of the project at any depth. Other repositories where git may run, as paths relative to the main checkout of the project, such as `..`, `../client` or `../../*`. Every worktree reads an entry from the main checkout, so it gets the same answer. A pattern has `*`, `?` or `[` and matches the main checkout of a repository; `*` matches across `/`. A pattern does not match a repository that sits inside another checkout below its fixed part, such as a vendored clone. In a listed repository git may change the main checkout and every worktree, and that repository's own rules govern it. A plain entry can name a nested repository inside the main checkout, such as `"private"` for a nested spec repository. Git there passes from the main checkout and through the link of a worktree, and `stash`, `add -A` and `config` stay refused. `[]` keeps git in the main checkout of the project and its worktrees. An absolute or `~/` entry still works, but it names one machine, so `ah install` and `ah check` print a warning line for it. |
@@ -523,7 +527,8 @@ The key changes nothing else:
 - A backup of a plain file, such as `.env.local.bak`, stays refused by both hooks.
 - A glob in Bash stays refused, also one that can only match a plain file: `cat .env.loc*` and
   `cat .env*`. Write the name of the plain file in full.
-- A listing that a reader reads, such as `cat $(ls -a | grep env)`, stays refused.
+- A listing that a reader reads, such as `cat $(ls -a | grep env)`, passes when every env file in
+  it is plain. It is refused when it gives another credential file.
 - The answers of the env engine steps do not change (see The env engine exemption). A plain
   file is no credential file there, so it can be the value of `--master` or `--declarations`.
 
@@ -662,7 +667,7 @@ why.
 
 A reveal of a key that is not public gets an `ask`, and Claude Code asks the user to confirm it.
 The `secrets` rule allows that reveal only when the user asked to see the value. Under Codex, the
-adapter turns the `ask` into a `deny`. Its reason says that the user runs the reveal themselves,
+adapter turns the `ask` into a `deny`. Its reason says that the user runs the command themselves,
 or confirms it in Claude Code. A deny of the scan wins over an ask.
 
 A credential backup (`.env.production.bak`, `.local/secrets/`) is refused even to the
@@ -681,8 +686,12 @@ python3 .claude/agent-harness/bin/ah worktree remove fix-login
 
 `add` refuses a name with a `/`, a leading `.` or `-`, or `..`, a folder that exists and a branch
 that exists. It prints the path of the new worktree. `remove` refuses a folder that is no
-worktree of this repository, a worktree with a changed or untracked file, and the worktree that
-the command runs in. It keeps the branch: the `lw-branch-audit` skill decides about the branch.
+worktree of this repository, the worktree that the command runs in, and one that another live
+session owns. It also refuses a worktree that would lose work, and names what would be lost
+([Lost work](#lost-work)). An untracked or ignored file does not stop it, and goes away with the
+folder.
+`remove` keeps the branch: the `lw-branch-audit` skill decides about the branch. The automatic
+sweep keeps a stricter rule ([work.md](work.md)).
 
 `add` records the session that made the worktree in `lw-owner` of its private Git folder, from
 `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. `claim <name>` records the session for a worktree
@@ -692,8 +701,8 @@ In this repository every other worktree and the main checkout stay refused. In a
 `harness.workspace.repos` the main checkout and every worktree are open. A git change in the
 scratchpad or another unlisted folder stays refused.
 
-A git command that changes no state runs in every checkout of the project, a peer worktree
-included: `status`, `log`, `show`, `diff`, `rev-parse`, `rev-list`, `name-rev`, `count-objects`,
+A git command that changes no state runs in every folder, a peer worktree included: `status`,
+`log`, `show`, `diff`, `rev-parse`, `rev-list`, `name-rev`, `count-objects`,
 `ls-remote`, `for-each-ref` and the other reads, and a tag listing (`git tag`, `git tag -l`,
 `git tag --list`). `git tag <name>` and `git tag -d` are changes.
 
@@ -722,13 +731,18 @@ abbreviated form: `--add`, `--unset`, `--unset-all`, `--replace-all`, `--rename-
 
 Git reads configuration from more places, so the guard also refuses:
 
-- `--config-env`, and any `GIT_CONFIG*` variable in any form, `echo $GIT_CONFIG_COUNT` too.
-- In front of git, any variable other than `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+- `--config-env`, and any command that sets a `GIT_CONFIG*` variable.
+- A variable that makes git run a program or read other configuration, also for a read:
+  `GIT_PAGER`, `GIT_EDITOR`, `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `LD_*`, `LESS*`, `PAGER`,
+  `HOME`, `XDG_CONFIG_HOME` and the like. It counts when it stands in front of git or of the
+  runner, and when an earlier step sets or exports it.
+- In front of a git change, any variable other than `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
   `GIT_AUTHOR_DATE`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`, `GIT_COMMITTER_DATE`, `LANG`,
   `LC_*`, `TZ`, `NO_COLOR`, `TERM` and `GIT_TERMINAL_PROMPT`.
-- The git flags `--exec-path`, `--git-dir`, `--work-tree`, `--bare` and `--namespace`.
-- Git in a directory outside the repository of the project. The guard follows each `cd` and `-C`
-  to the effective directory of each git step. A nested repository or a submodule is refused,
+- The git flag `--exec-path=<path>`. For a change, also `--git-dir`, `--work-tree`, `--bare` and
+  `--namespace`.
+- A git change in a directory outside the repository of the project. The guard follows each
+  `cd` and `-C` to the effective directory of each git step. A nested repository or a submodule is refused,
   unless a plain entry of `harness.workspace.repos` names that nested repository.
   One folder that does not exist yet passes: `<main checkout>/.claude/worktrees/<name>` of a
   repository of `harness.workspace.repos`. The guard judges git there as git in the main
@@ -736,35 +750,83 @@ Git reads configuration from more places, so the guard also refuses:
   .claude/worktrees/fix-a && git -C ../client/.claude/worktrees/fix-a status` runs from the
   project. A missing folder anywhere else, and one of an unlisted repository, stay refused.
 
-## Git command shapes
+## Git commands
 
-A command that involves git may only be steps joined by `&&`, `;` or a newline:
+`workspace-guard` finds each git call of a command, also in a substitution, a loop, a pipe,
+`xargs`, `timeout`, `find -exec`, an unquoted heredoc body or the text of `bash -c`. It judges each
+call by itself.
 
-- `cd <literal path>`, with no option, no `-` and no variable. The path may start with `~` or
-  `~/`, never `~user`.
-- One `git` command with literal arguments. Allowlisted variables may stand in front of it, and
-  `-C <literal path>` is allowed. An argument may start with `~` or `~/`. It may take a heredoc whose body bash does not expand
-  (`git commit -F - <<'EOF'`), `2>&1` and output to `/dev/null`.
-- That git command piped into one `head`, `tail`, `grep`, `rg`, `wc`, `sort`, `uniq`, `cat`,
-  `less`, `jq`, `sed -n` (with a `N,Mp` or `/re/p` script) or `awk` (with a literal program that
-  holds no `system`, `|`, `>` or `@load`).
-- A reader step such as `echo`, `ls`, `grep`, `diff` or `md5sum`, with literal arguments and `$?`.
+| Git call | Verdict |
+|---|---|
+| A subcommand that only reads, with literal words up to the subcommand | Passes, in any shell form and any folder. A variable in `-C` or in a later argument is fine. |
+| A read that can run a program, such as `git -c diff.external=...`, `GIT_PAGER=... git log` or `--config-env` | Refused. |
+| A change in the plain form: literal arguments, a literal `-C`, a literal `cd` before it | The ownership rules decide ([Worktrees](#worktrees)). |
+| A change beside other steps, such as `pnpm lint && git add a.ts` | The ownership rules decide. |
+| A change behind `timeout`, `time`, `nice`, `nohup` or `command` with literal options, such as `timeout 60 git push` | The ownership rules decide. |
+| A change in a compound command, a subshell, a function, a substitution, `eval` or `bash -c`, behind another runner or launcher (`xargs`, `env`, `npx`, `uv run`), or in a computed folder | Refused. The message names the git step and asks for that step in a call of its own. |
+| A computed subcommand or program, such as `git $X` or `g* stash` | Refused. |
 
-Every other form is refused with one message that names these shapes: a runner (`env`, `xargs`,
-`timeout`, `sudo`, `eval`, `bash -c`, ...), a compound command, a subshell, a function, a
-substitution, a variable, a glob, `||`, a background `&` and redirection to a file.
+The reads are `status`, `log`, `diff`, `show`, `grep`, `rev-parse`, `ls-files` and the like, the
+list forms of `branch`, `tag`, `remote`, `config`, `worktree`, `stash`, `submodule`, `notes` and
+`reflog`, and `symbolic-ref` with one name. `fetch` passes as a read does, unless it moves a local
+ref. An unknown subcommand is a change.
 
-A command involves git when a word has the name `git`, or when a substitution holds the word
-`git`. `github`, `.github`, `repo.git`, `git@host` and a path part such as `git/refs` are other
-words. So `for n in $(gh api repos/o/r/git/refs -q '.[].ref'); do echo $n; done` gets no git
-check, and `echo $(gh pr view 1; git stash)` is refused.
+- The value of `-m` and `--message` of a `commit`, `tag` or `merge` may hold a variable or a
+  substitution. The guard still checks each git call inside it.
+- A heredoc for a git change needs a quoted delimiter when its body holds a `$` or a backtick:
+  `git commit -F - <<'EOF'`.
+- A path may start with `~` or `~/`, never `~user`.
+- After `cd a; `, the next step can run in `a` or in the folder before it, because the `cd` can
+  fail. The guard judges a change in both. `cd a && ...` and `cd a || exit 1` leave only `a`.
+- A program word that is a variable counts as git when the command gives it such a value, or when
+  its value is unknown and a git change such as `stash` follows it. So `$PY run.py` passes.
+- Behind a program that the guard does not know, such as `npx` or `uv run`, a word that names git or
+  a shell starts a call: `uv run bash -c 'git stash'` and `npx /usr/bin/git stash` are refused.
+- A word of quoted text, such as `echo "git stash"`, is no git call. A command for another machine
+  or a container (`ssh`, `docker`) is none either.
 
 The guard reads a command as bash reads it. In a `$( )` or `<( )` substitution, a `#` that starts
 a word opens a comment to the end of the line, and the `)` after a `case` pattern closes nothing.
 A heredoc delimiter is one word of quoted and plain parts: `<<'E'OF` ends at the line `EOF`, and
-its body is quoted. A command that the guard cannot parse is refused when it holds `git`. A
-command of more than one line is refused also when it holds a `$` or a backtick, because bash runs
-each line before the line that it cannot parse.
+its body is quoted. A command that the guard cannot parse is refused only when it holds the word
+`git`. Bash runs each line before the one that it cannot parse, so the guard judges those lines
+as any command.
+
+## Lost work
+
+`workspace-guard` looks at what these commands would drop. The refusal names the files or the
+commits and a safe next step.
+
+| Command | Refused when | Else |
+|---|---|---|
+| `git reset --hard`, `git checkout -f`, `git switch --discard-changes` or `-f` | A tracked file has a change that no commit holds. | Runs. |
+| `git worktree remove --force` | A tracked file of that worktree has a change that no commit holds, or its detached HEAD holds a commit that no ref holds. The same for a tracked file of a submodule, and for a commit on HEAD or a local branch of a submodule that none of its remote-tracking refs holds. | Runs, also with untracked files. |
+| `git branch -D` | The branch holds a commit that no other branch, tag or remote branch holds. | Runs. |
+| `git stash`, `git add -A`, `git checkout -- .`, `git restore .`, a ref-only move | Always. | |
+
+- A staged new file counts as a tracked file. An untracked or ignored file never counts, so
+  `git clean` is free. `git add <file>` protects a new file.
+- A ref that an earlier step of the same command deletes keeps nothing for a later one. The guard
+  follows `git branch -d`, `-D` and `-dr`, `git tag -d`, `git push --delete`, `git push <remote>
+  :<branch>` and `git remote remove`. So `git push origin --delete a && git branch -D a` is refused
+  when only `origin/a` keeps the commits.
+- To drop a tracked change on purpose, name the file: `git restore src/a.ts`, or
+  `git restore --staged --worktree src/a.ts` for a staged change.
+- The Git folder of a submodule goes away with its worktree. The guard reads each submodule with a
+  checkout, nested ones too, and `submodule.<name>.ignore` hides nothing from it. A submodule at a
+  tag that no remote branch holds counts as unpushed. `git submodule deinit -f <path>` drops the
+  submodule on purpose.
+- When git fails during the look, the command is refused with the error of git.
+- The look happens before the command runs, so it does not see what an earlier step adds. Run
+  `git branch -D a` in a call of its own after `git merge a`.
+
+`gh repo delete` asks the user first, in each shell form of the table above. In a `claude -p` run
+nobody can answer, so the command is refused. The Codex adapter turns the question into a refusal.
+A refusal of another step wins over the question.
+
+These actions stay free: a force push, the delete of a remote branch, a tag or a release,
+`gh api` with `DELETE`, `gh pr merge`, `npm unpublish`, `terraform destroy` and
+`docker volume rm`.
 
 ## Ref moves, history and transports
 
@@ -776,6 +838,9 @@ holds the branch:
   (`refs/remotes/...`), such as `git fetch . a:main` or `git fetch origin :main`. `--stdin` and
   `--refmap` bring more refspecs, so the guard refuses them too. The first operand is the
   repository, and the guard skips the value of each option that takes one (`--depth 1`).
+  A variable that the command sets stands for its values: `B=main; git fetch origin $B` passes. A
+  refspec that the guard cannot know, such as `git fetch origin $B` alone or one that `xargs`
+  appends, is refused, unless its text ends in a `:refs/remotes/...` destination.
 - `git push` to a path or a `file://` URL of this repository, such as `.`, `./`, the main
   checkout or its `.git` folder.
 - `git remote add` and `git remote set-url` with such a path, because a later push to that
@@ -818,7 +883,99 @@ flag.
 
 ## Heredocs and key names in the read guard
 
-`bash-read-guard` scans the whole command. It exempts a heredoc body in two exact shapes only:
+`bash-read-guard` reads a command only when it runs a reader, such as `cat`, `hexdump`, `zcat` or
+`ed`, or feeds a file with `<`. A `$(<file)` or `$( < file)` counts as a reader, also inside
+double quotes. `ln` is no reader: a link prints nothing, and the guard does not follow a later
+read through the link name.
+
+The guard sorts each word into one of three groups:
+
+| Word | Verdict |
+|---|---|
+| A credential name, such as `.env.local`, `id_ed25519` or a name of `secretFiles` | Refused. A plain env file of `plainEnvFiles` passes. |
+| A pattern that names a credential family, such as `.env*`, `*.pem`, `*.key` or `id_*` | Refused, also when no file matches now. |
+| Any other pattern, such as `*`, `src/**` or `vitest.config.*` | The guard expands it on disk. It is refused when one match is a credential file, and the message names that file. |
+
+### Credential names
+
+An env name, a `*.secret` name, `.netrc`, `.git-credentials` and each `secretFiles` name count
+wherever the command holds them. So do `~/.aws/credentials`, `~/.config/gh/hosts.yml` and the
+`.npmrc` of a home folder. The `.npmrc` of a project holds settings, and it passes.
+
+A key or certificate name (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`) counts
+only when it holds a `/` or names a file in the command's directory. It counts by name alone when
+the command can read in another directory: `cd`, `find`, `xargs`, a `-C` flag, `--git-dir`,
+`--work-tree` or `chdir`. A public key such as `id_rsa.pub` passes. Program text has its own rule,
+see [Program text](#program-text).
+
+A sentence can end in a `.example` name, so `app/.env.example.` is the committed reference.
+
+### Patterns that name a family
+
+A pattern names a family when its own letters spell the credential name. At least half of the
+characters of the name part are literal, and a `*` stands for none of them:
+
+- A key ending: `*.pem`, `serv?r.key`, `*.p[e]m`. `*.p*` is a general pattern.
+- An env name: `.env*`, `.e*`, `.e?v`. `.*` is a general pattern.
+- The start of a private key name, or its end after a `*`: `id_*`, `*rsa`.
+- The first three characters of a name of `guardedFiles` or `secretFiles`: `vault*` for
+  `vault.json`.
+
+Bash matches a name that starts with `.` only to a pattern that starts with a literal `.`. So
+`cat ?env` passes. It is refused when the command can turn `dotglob` on, and as a quoted pathspec
+or a `find` test, because git and `find` match such a name.
+
+The guard expands braces first, and a range such as `{j..l}` gives its letters. A bracket
+expression stands for one character. The family test also reads each word without the punctuation
+of program text around it, as in `subprocess.run(['cat *.pem'], shell=True)`.
+
+### General patterns
+
+Bash expands a pattern outside quotes, so the guard expands it too. A link counts by its own name
+and by the name of its target. A folder is no credential file.
+
+- The guard follows each `cd` to a literal path and `~`. It keeps the folder before the `cd` as a
+  possible one when a later step can still run there: after `test -d x && cd x;`, in a branch or a
+  loop, in a pipe, a subshell or the background, and after a `cd` to a folder that does not exist.
+  In `cd x && cat *`, the reader runs only in `x`. After `cd -` and `popd`, each folder that the
+  command left counts.
+- The guard fills in each variable that the same command sets, with every value it can hold:
+  `F='.*'; cat $F`, `for F in a b`, `read F <<< x` and the default of `${F:-.*}`. A value inside
+  double quotes brings in no pattern, so `F='.*'; cat "$F"` passes.
+- A pattern follows the rule of bash: `*` leaves a name that starts with `.` out, unless the
+  command can turn `dotglob` on. So `grep foo *` passes beside `.env.local`, and `cat .*` is
+  refused there.
+- The items of an array count too: `files=(.*); cat "${files[@]}"` is refused beside `.env.local`.
+- A name that the command leaves out is no read: `find . ! -name '.env*'`, `rg -g '!.env*'` and
+  the `--exclude` of grep, rsync and tar. The files that stay in the listing still count.
+- `**` reads every folder below, except a folder whose name starts with `.`.
+- An unknown variable in the last part of a path reads as `*`, so `cat ~/.ssh/$F` is refused when
+  that folder holds a private key. An argument such as `"$D/$1"` passes, because the line shows its
+  value where it calls the function.
+- A computed folder passes, because the guard cannot know it: `cat "$OUT/$F"` and `cat $F`.
+- A command line in `sh -c '...'` or `eval '...'` is read as a command of its own. So is the
+  heredoc or the here-string of a shell: `bash <<'EOF'`, `bash -s <<'EOF'`, `. /dev/stdin <<'EOF'`
+  and `cat <<'EOF' | bash`.
+- A shell of `ssh`, `docker`, `podman`, `kubectl`, `lxc` or `incus` reads the files of another
+  machine, so only names and family patterns count in its command line.
+- The patterns of `case` and `[[ ]]` match text, so they name no file.
+
+The other steps of the command do not change the check. A pattern that matches no file passes. A
+step of the same command can create a credential file after the check, and the guard does not see
+it.
+
+### Program text
+
+A pattern in program text is a string, not a shell word. Program text is a heredoc body that no
+shell of the command runs, or the quoted text after `python3 -c` or `node -e`. There, only a
+credential name and a family pattern count. So a body with `glob("**/*.jsonl")` or `"Bash(touch mark*)"` passes, and a body with
+`cat *.pem` or `.env.production` is refused. The same holds for every other quoted text.
+
+A key name in program text can be a property, such as `field.key` or `errors.key`. It counts when
+it holds a `/`, when a file of that name is in a folder of the command, or when the program calls
+`chdir`. A `cd` beside the program does not make it count.
+
+The guard skips a heredoc body in full in two exact shapes only:
 
 - `cat <<DELIM` or `cat <<'DELIM'`, to the terminal, to `> /dev/null`, or to one `> file` whose
   path is a plain relative path with no segment that starts with `.` and no script extension.
@@ -827,165 +984,74 @@ flag.
   and `--signoff` (commit) or `-a`, `--annotate`, `-s`, `--sign`, `-f` and `--force` (tag).
 
 Anything else on the line cancels the exemption. An unquoted body with a `$` or a backtick is
-scanned too, because bash expands it.
+read too, because bash expands it.
 
-Bash expands no glob in the body of a heredoc with a quoted delimiter (`<<'EOF'`, `<<"EOF"`,
-`<<\EOF`). The literal name scan still reads every body: a script that names `.env.production`
-is refused. The glob scan skips the body of a data heredoc: the first line is `cat <<'D'`,
-`cat > file <<'D'` or `tee [file] <<'D'`, with at most one more `> file` and a pipe into `head`,
-`tail`, `grep`, `wc` or `cat`. Each command after the closing delimiter must be a bare `echo`,
-`printf`, `true`, `pwd` or a reader of the listing list below, with no substitution, heredoc,
-group or loop. So `cat <<'EOF' | wc -l` with a `/**` line passes, and so does
-`cat >> notes.md <<'EOF'` followed by `ls docs | head`. `cat <<'EOF' > x.sh && ./x.sh`,
-`bash x.sh` after the body and `git ls-files --pathspec-from-file=- <<'EOF'` get the body scanned,
-because a later step can run the file or read the body as file names.
+A family pattern passes in one more place: the quoted body of `git commit`, `git tag`, `git merge`
+or `git notes` with `-F -`, `--file -` or `--file=-`, anywhere in the command. The line that opens
+it holds one heredoc, no `#`, backtick, bracket or brace, and no `\` at its end. The lines before
+it hold no quote either. A pipe after it feeds only `head`, `tail`, `grep`, `wc` or `cat`. A
+credential name in such a body is still refused outside the two shapes above.
 
-A program that `python3 -`, `python -` or `node -` reads from a quoted heredoc expands a glob only
-through a glob or match function, or through a program or shell that it starts. So the glob
-scan skips the body when the first line ends in `<<'D'` and the body holds none of these words:
-`glob`, `fnmatch`, `match(`, `system`, `popen`, `exec`, `spawn`, `subprocess`, `shell`, `pty`,
-`ctypes` and the dynamic imports for Python, and `glob`, `match`, `exec`, `spawn`,
-`child_process`, `shell`, `fork` and a dynamic `require` or `import(` for Node. A `/**` comment or
-a regex class in such a body passes. The literal name scan still reads the body, and the lines
-after the delimiter are commands like any other. perl, ruby and the other interpreters keep the
-full scan, because a backtick or a pipe `open` there runs a shell. A line that opens the heredoc
-and holds a `#`, a backtick, `$(` or `((` keeps the whole command scanned.
+### Words that name no file
 
-A star operator of an inline Python program is no glob. The program is that heredoc body, or
-the one quoted word after `python3 -c` or `python -c`, in single quotes or in double quotes with
-no `\`, `$` or backtick. When the program parses as Python, the scans skip each `*`, `**`, `*=`
-and `**=` operator in it, so `python3 -c 'print(2 ** 10)'` and a body with `f(**options)` pass,
-also when the body starts a program. A star in a string or a comment of the program stays a
-glob: `os.system('cat *.pem')` is refused. A body that does not parse, an unquoted heredoc and
-every word outside the program keep the full scan.
-
-The glob scan also skips the quoted body that a text step takes as stdin, because the body is a
-message or data and no file argument. A text step is one of these:
-
-- `git commit`, `git tag`, `git merge` or `git notes` with `-F -`, `--file -` or `--file=-`, in
-  any place of the command, also after `cd` or with `-C`. A word with `stdin` or `from-file`
-  cancels it.
-- A program whose step holds no reader, wrapper, shell, interpreter or lister of this guard, no
-  `git`, and none of `ssh`, `docker`, `podman`, `kubectl`, `make`, `tsx`, `ts-node`, `psql`,
-  `mysql`, `npx`, `npm`, `pnpm`, `yarn`, `bunx`, `uv`, `uvx`, `poetry`, `pipx`, `su`, `runuser`,
-  `chroot`, `nsenter`, `flock`, `script`, `expect`, `at`, `batch`, `crontab`, `pwsh` and the
-  other programs of `STDIN_RUNNERS` in `hooks/bash-read-guard.py`. Such a program can write the
-  body to a file, so each command after this step, on its line and after the body, is one of
-  `ls`, `wc`, `cat`, `head`, `tail`, `grep`, `stat`, `du`, a checksum command, `diff`, `cmp`,
-  `nl`, `echo`, `printf`, `true` and `pwd`.
-
-The line that opens the heredoc holds one heredoc and no other `<`, no `#`, backtick, `(`, `)`,
-`{` or `}`, and no `\` at its end. The command word has no quote and no `$`. The step writes no
-file, and a pipe after it feeds only `head`, `tail`, `grep`, `wc` or `cat`. The lines before it
-hold no quote, backslash, backtick, bracket or `#`. So `cd repo && git commit -F - <<'EOF'` with a `**bold**` line
-or a `text/*` line passes. The literal name scan still reads the body, and each step outside the
-body gets every check: `git commit -F - <<'EOF' && cat *.pem` is refused, and so is
-`bash <<'EOF'` with a `cat *.pem` line.
-
-Some words name no file that the command reads, so the scans skip them:
-
-- The script of grep, rg and `git grep` (the `-e` value, else the first operand) skips both
-  scans: the tool matches it against lines. A script file (`-f`), a path operand and an unknown
-  option are still read. So `grep -rn '\.env' src` passes and `grep -f .env.local x` is refused.
+- The script of grep, rg and `git grep` (the `-e` value, else the first operand): the tool matches
+  it against lines. A script file (`-f`), a path operand and an unknown option are still read. So
+  `grep -rn '\.env' src` passes and `grep -f .env.local x` is refused.
 - A sed script of only `s`, `y`, `p`, `d`, `q`, `=`, `n` and `N` commands, with plain addresses
-  and the `s` flags `g`, `p`, `i`, `I`, `m`, `M` or a number, skips both scans. An `e` or `w`
-  command or flag, `r`, a block, a label, `-f` and an unknown option keep the script scanned.
-- The operands of `git branch`, `git tag`, `git for-each-ref` and `git show-ref` are ref
-  patterns, unless the stage has `-F` or `--file`.
+  and the `s` flags `g`, `p`, `i`, `I`, `m`, `M` or a number. An `e` or `w` command or flag, `r`,
+  a block, a label, `-f` and an unknown option keep the script scanned.
+- The operands of `git branch`, `git tag`, `git for-each-ref` and `git show-ref`, unless the
+  stage has `-F` or `--file`: they are ref patterns.
 - A name filter of grep or rg (`--include`, `--exclude`, `--exclude-dir`, `-g`, `--glob`,
-  `--iglob`) only drops files from a recursive search, which reads every file without it. So
-  `--include=*` and `--include=*.ts*` pass. A filter that names a credential family by its
-  literal part (`*.pem`, `.env*`) or by the start of a guarded name (`vault*` for `vault.json`),
-  or that holds a bracket class, still counts.
-- `ls` prints names, and `find` with no `-exec`, `-ok`, `-delete`, `-fprint` or `-fls` prints
-  names. Their words skip both scans when their output, and the output of each `head`, `tail`,
-  `grep`, `wc` or `cat` that a pipe feeds, reaches only the terminal or `/dev/null`. A pipe into
-  any other program, a redirection to a file, `|&`, `&>`, a substitution, a group, a loop,
-  `exec`, `eval`, `coproc`, `$_` and `--files0-from` anywhere in the command void this. An
-  unquoted glob of `find` keeps the scan. So `ls /srv/x/*/* | head` and
-  `find . -path '*ref*' | head` pass, and `ls *.pem | xargs cat` is refused.
-- A `$(...)` inside double quotes is a command line of its own, so a grep script in it is a
-  script too.
+  `--iglob`) that names no family. It only drops files from a recursive search.
+- The words of `ls`, and of `find` with no `-exec`, `-ok`, `-delete`, `-fprint` or `-fls`, when
+  their output reaches only the terminal or `/dev/null`, also through `head`, `tail`, `grep`, `wc`
+  or `cat`. A pipe into any other program, a redirection to a file, `|&`, `&>`, a substitution, a
+  group, a loop, `exec`, `eval`, `coproc`, `$_` and `--files0-from` anywhere in the command void
+  this.
+- An exclude pathspec of git (`':!x'`, `':^x'`, `':(exclude)x'`). A long magic list counts as an
+  exclude only when one entry is exactly `exclude`.
 
-A sentence can end in a `.example` name, so `app/.env.example.` is the committed reference.
+A `$(...)` inside double quotes is a command line of its own, so a grep script in it is a script
+too.
 
-The guard reads a command only when it runs a reader, such as `cat`, `hexdump`, `zcat` or `ed`,
-or feeds a file with `<`. A `$(<file)` or `$( < file)` counts as a reader, also inside double
-quotes. `ln` is no reader: a link prints nothing, and a later read through the link name is a
-read that the guard does not follow.
+Any other quoted pathspec picks names. For `git grep`, `diff`, `show`, `log` and `archive`, the
+guard asks `git ls-files` which tracked files a general pathspec picks. Under the `icase` magic,
+the family test reads the pathspec in lower case.
 
-An env name, a `*.secret` name, `.netrc`, `.git-credentials` and each `secretFiles` name count
-wherever the command holds them. A plain env file of `plainEnvFiles` does not count. A key or certificate name (`*.pem`, `*.key`, `*.p12`, `*.pfx`,
-`id_rsa*`, `id_ed25519*`) counts only when it holds a `/` or names a file in the command's
-directory. It counts by name alone when the command can read in another directory: `cd`, `find`,
-`xargs`, a `-C` flag, `--git-dir`, `--work-tree` or `chdir`. A glob that can expand to one of the
-names is refused, and the reason says that the word could match a credential file. The guard
-expands braces first, and a range such as `{j..l}` reads as `*`. A bracket expression stands for
-one character. A bracket that the guard cannot read as a set, such as the reversed range `e-a`
-of the TOML list `["instance-agnostic"]`, reads as any one character, so such a word passes when
-no credential name has its length and its other characters.
-Program text puts a comma, a bracket, a brace, a parenthesis or a quote next to a glob word, as in
-`subprocess.run(['cat *.pem'], shell=True)`. A shell that the program starts expands the word
-alone, so the glob scan also reads each word without that punctuation.
+### Listings that feed a reader
 
-A glob such as `*` can expand to a key name, so the name test alone refuses it. The guard then
-lists the folder, as bash does, and lets the glob pass when it matches real files and none of
-them is a credential file. A link counts by its own name and by the name of its target. The
-guard lists the folder only for an unquoted glob in the last part of the word, with no
-variable, substitution, brace or `~`. A relative glob uses the directory of its step: the guard
-follows each `cd <literal path>` that stands alone between `;`, `&&` and newlines. Any other
-`cd`, `pushd` or `popd`, for example in a subshell, keeps the name test for every relative glob.
-With `dotglob` on, the name test stays too.
+A listing hands a reader file names that the line never shows. The guard expands it when its names
+reach a reader: through a `$(...)`, backtick or `<(...)` substitution, a pipe into `xargs`,
+`parallel` or a `while read` loop, or a `find -exec`, `find -ok` or `fd -x` action that runs a
+reader. A program in front that only runs the listing changes nothing: `timeout 5 find`, `nice`,
+`time`, `sudo`, `env` and `command`. The output of a group or a loop counts as a listing too:
+`(ls -a) | xargs cat`.
 
-The guard lists the folder when the hook runs, so the listing counts only when no step can
-change the folder or run a program before the glob expands. Every step between `;`, `&&` and
-newlines must be `cd <literal path>`, a sed run with a plain script (see above) and no `-i`, or
-one of `ls`, `wc`, `cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `stat`, `du`, `md5sum`,
-`sha1sum`, `sha256sum`, `diff`, `cmp` and `nl`, as a bare name. A pipe may feed only `head`, `tail`, `grep`, `wc` or `cat`. `rg`, `sort`, `uniq`,
-`less` and `file` are not in the lists, because an option of each can run a program or write a
-file (`rg --pre`, `sort -o`, `uniq IN OUT`, `less`, `file -C`). A `$(`, a backtick, `<(`, `>(`,
-a heredoc, a background `&`, `||`, a group, an assignment and any redirection but `>/dev/null`
-and `2>/dev/null` anywhere in the command void the listing, quoted patterns included. Otherwise
-the name test decides.
+| Listing | What the guard expands |
+|---|---|
+| `find` | Its folders, with its name, path and type tests, its depth limits, `-prune`, `!`, `-o` and groups. A file passes a test that the guard does not know, such as `-mtime`. |
+| `ls` | Its operands. A name that starts with `.` counts with `-a` or `-A`, and `-R` reads the folders below. |
+| `git ls-files` | The output of the same `git ls-files` command. |
+| `fd` | Every file below its folders, or no file when its `-e` extensions name no credential. It reads no `fd` pattern. |
+| `locate` | Nothing: the listing is refused. |
 
-A glob that matches no file keeps the name test. Bash then passes the word as written, but a
-step before it in the same command can create a file that the glob matches when it runs. So
-`cat /srv/empty/*` stays refused, and `wc -l /srv/skills/lw-land/*` passes when the folder
-holds only `SKILL.md` and `land.sh`.
+So `find . -name '*.ts' | xargs cat` passes, and `find . -type f | xargs cat` is refused in a
+folder that holds `.env.local`. The message names the file. A filter between the listing and the
+reader, such as `grep -v env`, does not count: put the test in the listing. A listing whose last
+stage counts (`wc`, `grep -c`, `grep -q`) keeps no name, so `n=$(ls -a | wc -l)` passes.
 
-A variable in the last part of a path reads as `*`, so `cat ~/.ssh/$F` can read a key. When the
-folder part of the word is literal (`~` and `$HOME` count as literal), the guard lists that folder.
-It refuses the word when a file there that the base name can match is a credential file, and when
-the folder exists but cannot be listed. A relative folder uses the directory of the command, and
-a `cd`, `pushd` or `popd` in the command refuses it. So `cat ~/notes/$F.md` passes, and
-`cat ./$F` is refused in a folder that holds `.env`. A folder that does not exist passes. A word
-with a computed folder (`"$OUT/$F"`) and a variable with no folder (`cat $F`) pass too, because the
-guard cannot know the folder.
-
-git matches a quoted pathspec itself. An exclude pathspec (`':!x'`, `':^x'`, `':(exclude)x'`)
-drops names, so the glob scan skips it. A long magic list counts as an exclude only when one
-entry is exactly `exclude`: `':(top,exclude)x'` drops names, `':(top,exclude-x)x'` picks them.
-Any other quoted pathspec picks names, and git matches a name that starts with `.` to it, so
-`git grep x -- '?env'` is refused. Without `--`, each word after the subcommand that is no
-option is a pathspec, the pattern of `git grep` included. A pattern that is no glob of a
-credential name passes. Under the `icase` magic, the name test reads the pathspec in lower case.
-
-A listing hands a reader file names that the line never shows. `ls`, `find`, `fd`, `locate` and
-`git ls-files` list names, and a listing that no pattern of its own bounds reads as the glob
-`*`. The guard refuses one whose names reach a reader: through a `$(...)` or backtick
-substitution, a pipe into `xargs`, `parallel` or a `while read` loop, or a `find -exec` or `-ok`
-action that runs a reader. So `cat $(ls -a | grep env)` and `find . -type f | xargs cat` are
-refused. A glob operand of `ls`, an operand that is a file, a `find -name` test and a `git
-ls-files` pathspec bound the names, and the name test reads them. A substitution whose last
-stage is `wc` or a counting `grep` (`-c`, `-q`) keeps no name, so `n=$(ls | wc -l)` passes, and
-a pipe into `grep` or `head` reads the names as lines, not as files.
+The walk reads the nearest folders first and stops at 20,000 entries. The guard then refuses a
+listing that feeds a reader, and asks for a narrower path. A general pattern passes at that limit.
 
 ## Limits of the guards
 
 The guards stop accidents by cooperating agents. They are not a sandbox. Each one reads the
 command text before it runs, so a script file written earlier, or a program that reads a
 credential file itself, still gets through. So does a shell that reads its script from a file or
-from stdin, such as `bash script.sh`, `bash < file`, `printf '...' | bash` or `. /dev/stdin`. In `bash-read-guard`, a sed `e` command or `s///e`
+from another program, such as `bash script.sh`, `bash < file` or `printf '...' | bash`. A pattern
+in a value that another program gives, as in `echo '.*' | while read f; do cat $f; done`, gets
+through too. In `bash-read-guard`, a sed `e` command or `s///e`
 flag, or any interpreter, can build a file name at run time that the guard cannot see; the guard
 is an accident guard, not a sandbox. Keep real secrets out of the agent's reach with file
 permissions, separate users or a container.

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Refuse Git mutations that overwrite another session's checkout or shared state.
+"""Refuse git calls that harm another session or lose work, and ask before `gh repo delete`.
 
-Reads `harness.landCommand`, `harness.workspace.worktreesOnly`,
-`harness.workspace.gitConfigAllow` and `harness.workspace.repos` from `.agents/harness.toml` of
-the project that holds this file, never from a directory that the payload names. git runs in the
-main checkout of the project, in every worktree of it, and in each repository of `repos`. With
-`worktreesOnly`, a mutation in the main checkout is refused too. The guard stops accidents by
-cooperating agents and is no sandbox. A command that involves git must have one of a few simple
-shapes, which the guard reads completely, and every other form is refused with one message that
-names them. docs/hooks.md, "Git command shapes", lists them.
+`agent_harness.git_scan` finds each git and gh call of a Bash command. A call that only reads
+passes in any shell form and any folder. A call that changes something runs only in the plain
+form, in the main checkout of the project, in a worktree that the session owns, or in a
+repository of `harness.workspace.repos`. The project is the one that holds this file, never a
+folder that the payload names. The guard stops accidents by cooperating agents and is no sandbox.
+docs/hooks.md, "Git commands", gives the verdicts.
 """
 
 from __future__ import annotations
@@ -21,39 +19,24 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_harness import hookio  # noqa: E402
+from agent_harness import HarnessError, hookio, lost_work  # noqa: E402
+from agent_harness.git_reads import long_flag, read_only  # noqa: E402
+from agent_harness.git_scan import (  # noqa: E402
+    APPENDED,
+    UNKNOWN,
+    Call,
+    deletes_repository,
+    known_values,
+    scan,
+)
+from agent_harness.shell_tokens import ASSIGNMENT, Token, home_path, literal  # noqa: E402
 
-READ_ONLY = {
-    "status",
-    "diff",
-    "log",
-    "show",
-    "rev-parse",
-    "ls-files",
-    "ls-tree",
-    "grep",
-    "merge-base",
-    "show-ref",
-    "check-ignore",
-    "check-attr",
-    "describe",
-    "cat-file",
-    "for-each-ref",
-    "blame",
-    "version",
-    "help",
-    "rev-list",
-    "name-rev",
-    "count-objects",
-    "ls-remote",
-}
 # Flags that make a git subcommand run a program or write a file, per subcommand. A long flag also
 # matches its abbreviation and its `=value` form. A short flag also matches inside a bundle such
 # as `-qu`, and with an attached value such as `-ux`.
@@ -67,6 +50,11 @@ REFUSED_FLAGS = {
     "diff": ("--output", "--ext-diff"),
     "show": ("--output", "--ext-diff"),
     "whatchanged": ("--output", "--ext-diff"),
+    "diff-files": ("--output", "--ext-diff"),
+    "diff-index": ("--output", "--ext-diff"),
+    "diff-tree": ("--output", "--ext-diff"),
+    "range-diff": ("--output", "--ext-diff"),
+    "stash": ("--output", "--ext-diff"),
 }
 # The `git fetch` and `git pull` flags that bring more refspecs, and those that take the next
 # word as their value.
@@ -92,27 +80,8 @@ PROGRAM_TRANSPORT = re.compile(r"(^|=)ext::", re.IGNORECASE)
 WORKTREE_CHANGES = {"remove", "move", "lock", "unlock", "repair"}
 # The name of a new worktree folder.
 WORKTREE_NAME = re.compile(r"[A-Za-z0-9._-]+")
-# The `git config` options that read, that write, and that take a value.
-CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list"}
-CONFIG_WRITES = (
-    "--add",
-    "--unset",
-    "--unset-all",
-    "--replace-all",
-    "--rename-section",
-    "--remove-section",
-    "--edit",
-)
-CONFIG_VALUES = ("--file", "--blob", "--type", "--default", "--comment")
-# A config key: a section, an optional subsection and a name. Since git 2.46, a word with no `.`
-# can be a subcommand such as `edit` or `unset`.
-CONFIG_KEY = re.compile(r"^[A-Za-z][\w-]*(\.[^=\s]+)?\.[\w-]+$")
 # The `git clone` flags that are refused outright. `clone_refusal` checks `-c` and `--config`.
 CLONE_REFUSED = ("--template", "--separate-git-dir", "--reference", "--reference-if-able")
-# The `git remote` forms that only read: no argument, `-v`, `show [name]` and `get-url <name>`.
-REMOTE_READS = re.compile(
-    r"^((-v|--verbose)|show( -n)?( [^-\s]\S*)?|get-url( --push| --all)* [^-\s]\S*)?$"
-)
 # The keys `git -c` may set when `workspace.gitConfigAllow` is not set. A `*` matches any rest of
 # the key. Git compares section and key names without case, so both sides are lowercased. `diff`
 # and `format` are named key by key: `diff.orderFile` and `format.signatureFile` read a file.
@@ -149,7 +118,7 @@ DEFAULT_CONFIG_ALLOW = (
 COMMAND_KEY = re.compile(r"^diff\.external$|\.(command|textconv|cmd)$")
 # The pagers `core.pager` may name: a pager is a program too.
 SAFE_PAGER = re.compile(r"^(cat|more|less(\s+-[A-Za-z]+)*)?$")
-# The only variables that may stand in front of git, plus `LC_*`.
+# The only variables that may stand in front of a git change, plus `LC_*`.
 ENV_ALLOW = frozenset(
     {
         "GIT_AUTHOR_NAME",
@@ -166,167 +135,30 @@ ENV_ALLOW = frozenset(
     }
 )
 LOCALE = re.compile(r"^LC_[A-Z_]+$")
-# Characters that split a de-quoted word into the pieces a shell script could run.
-PIECE = re.compile(r"[\s;&|()<>=`]+")
-ASSIGNMENT = re.compile(r"^([A-Za-z_]\w*)\+?=")
-# A word bash expands to other words: a glob, or a brace list or range.
-EXPANDS = re.compile(r"[*?\[]|\{[^{}]*(,|\.\.)[^{}]*\}")
-# The program name `git` in the text of a substitution. `github`, `.github`, `repo.git`,
-# `git@host` and the path part `git/refs` are other words. `git${IFS}stash` is the program.
-GIT_WORD = re.compile(r"(?<![\w.@:-])git(?![\w.@:/-])")
-# Programs that run the script text they are given. A word with a piece `git` counts as git when
-# one of them is in the command, and each later word is read as a command of its own.
-SCRIPT_TAKERS = {"bash", "sh", "dash", "zsh", "ksh", "fish", "eval", "watch"}
-# Programs that run the command named in their arguments.
-RUNNERS = SCRIPT_TAKERS | {
-    "env",
-    "xargs",
-    "nice",
-    "timeout",
-    "sudo",
-    "doas",
-    "nohup",
-    "command",
-    "exec",
-    "builtin",
-    "time",
-    "stdbuf",
-    "ionice",
-    "setsid",
-    "chroot",
-    "flock",
-    "strace",
-    "nsenter",
-    "unshare",
-    "su",
-    "runuser",
-    "parallel",
-}
-# Words that open or close a compound command.
-RESERVED = {
-    "if",
-    "then",
-    "elif",
-    "else",
-    "fi",
-    "do",
-    "done",
-    "while",
-    "until",
-    "for",
-    "in",
-    "case",
-    "esac",
-    "select",
-    "function",
-    "coproc",
-    "time",
-    "!",
-    "{",
-    "}",
-    "[[",
-    "]]",
-}
-# The programs the output of git may be piped into.
-FILTERS = {"head", "tail", "grep", "rg", "wc", "sort", "uniq", "cat", "less", "jq", "sed", "awk"}
-# The programs that may run as a step of their own beside git. They read and print, and write no
-# file and no variable, so they cannot change what a later git step runs.
-READERS = FILTERS | {
-    "echo",
-    "printf",
-    "ls",
-    "pwd",
-    "test",
-    "[",
-    "true",
-    "false",
-    "md5sum",
-    "sha1sum",
-    "sha256sum",
-    "cmp",
-    "diff",
-    "stat",
-    "du",
-    "basename",
-    "dirname",
-    "realpath",
-    "readlink",
-    "cut",
-    "tr",
-}
-# The exit status of the step before. It expands to a number, so a reader may print it.
-STATUS = "$?"
-# The `sed -n` scripts allowed: print a line range or the lines that match a pattern.
-SED_SCRIPT = re.compile(r"^((\d+|\$)(,(\d+|\$))?|/[^/\n]*/(,/[^/\n]*/)?)p$")
-# Text in an awk program that runs a program, writes a file or loads code.
-AWK_UNSAFE = re.compile(r"system|[|>]|@load|@include")
-# Shell operators, longest first.
-OPERATORS = (
-    "&>>",
-    "<<<",
-    "<<-",
-    "&&",
-    "||",
-    ";;",
-    ";&",
-    "|&",
-    "&>",
-    "<<",
-    "<>",
-    "<&",
-    ">>",
-    ">&",
-    ">|",
-    ";",
-    "&",
-    "|",
-    "(",
-    ")",
-    "<",
-    ">",
-    "\n",
+# Variables that make git run a program or read other configuration, so not even a read passes.
+RUNS_PROGRAM = re.compile(
+    r"GIT_(PAGER|EDITOR|SEQUENCE_EDITOR|SSH|SSH_COMMAND|ASKPASS|EXTERNAL_DIFF|PROXY_COMMAND"
+    r"|EXEC_PATH|TEMPLATE_DIR|TRACE\w*)|(LD|DYLD)_\w+|LESS\w*|PAGER|EDITOR|VISUAL|HOME"
+    r"|XDG_CONFIG_HOME|SSH_ASKPASS|BASH_ENV"
 )
-# Operators that join two steps of an allowed command.
-JOINERS = {"&&", ";", "\n"}
-# Operators that end a simple command. Every other operator is a redirection.
-SEPARATORS = JOINERS | {"||", ";;", ";&", "&", "|", "|&", "(", ")"}
-# A heredoc delimiter: one word of quoted, backslashed and plain parts, such as `'E'OF`.
-DELIMITER = re.compile(
-    r"""[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\[A-Za-z0-9_.\-]|[A-Za-z0-9_.\-])+)(?=[\s;&|()<>]|$)"""
+# Variables that move git to another repository or index. A change refuses them too.
+MOVES_REPOSITORY = re.compile(
+    r"GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|NAMESPACE"
+    r"|ALTERNATE_OBJECT_DIRECTORIES)"
 )
-DELIMITER_PART = re.compile(r"""'([^']*)'|"([^"]*)"|\\(.)""")
-# In a `(` substitution, a `#` after one of these starts a comment.
-WORD_START = " \t\n;&|()<>"
-# The words that open and close a `case`, whose patterns end in an unmatched `)`.
-CASE_WORD = re.compile(r"(case|esac)(?=[\s;&|()<>]|$)")
-# The keywords after which a word names a command.
-KEYWORD_BEFORE = {"then", "do", "else", "elif", "if", "while", "until", "{", "!", "time"}
-# `$` starts an expansion only before one of these.
-EXPANSION_START = re.compile(r"[A-Za-z0-9_{(@*#?$!-]")
+# The global git options that move git to another repository. The first four take a value.
+ELSEWHERE = ("--git-dir", "--work-tree", "--namespace", "--super-prefix", "--bare")
+# Pathspecs that name the whole checkout.
+WHOLE_TREE = {":/", ":", "*"}
 
-SHAPES = (
-    "A command that involves git may hold only these steps, joined by `&&`, `;` or a newline: "
-    "`cd <literal path>`, `git <literal arguments>` (with `-C <literal path>`, and allowlisted "
-    "variables such as `LANG=C` in front), and a reader step such as `echo`, `ls`, `grep`, "
-    "`diff` or `md5sum` with literal arguments and `$?`. Each step may pipe into `head`, `tail`, "
-    "`grep`, `rg`, `wc`, `sort`, `uniq`, `cat`, `less`, `jq`, `sed -n` or `awk`. Runners (`env`, "
-    "`xargs`, `timeout`, `sudo`, `bash -c`, `eval`, ...), other programs, compound commands "
-    "(`if`, `for`, `{ }`), subshells, functions, `$( )`, backticks, variables, globs, `||`, `&` "
-    "and redirection to a file are refused. Send a commit message with "
-    "`git commit -F - <<'EOF'`, and run every other command in a Bash call of its own."
+ASK_DELETE = (
+    "`gh repo delete` removes the repository with its issues, releases and settings, and nothing "
+    "in it can be restored from here. Allow it only when you want that repository gone."
 )
 
 
 class Refused(ValueError):
     """A git command this guard refuses. Its message is the whole reason."""
-
-
-class ParseError(ValueError):
-    """A command the tokenizer cannot read."""
-
-
-def shape(detail: str) -> Refused:
-    return Refused(f"workspace-guard refused {detail} in a command that involves git. {SHAPES}")
 
 
 CONFIG = hookio.hook_config("workspace-guard", __file__)
@@ -341,13 +173,14 @@ CONFIG_ALLOW = tuple(
         else DEFAULT_CONFIG_ALLOW
     )
 )
-# Other repositories of the operator where git may run, such as a client library beside the
-# project. A repository can hold configuration that runs a program, so only listed ones pass.
+# Other repositories of the operator where git may change state, such as a client library beside
+# the project.
 # An entry with `*`, `?` or `[` is a pattern for the main checkout (`glob_repo`). A relative
 # entry starts at the main checkout of the project (`trusted_repo`).
+REPOS = WORKSPACE.get("repos")
 TRUSTED_REPOS = tuple(
     os.path.expanduser(p)
-    for p in (WORKSPACE.get("repos") if isinstance(WORKSPACE.get("repos"), list) else [])
+    for p in (REPOS if isinstance(REPOS, list) else [])
     if isinstance(p, str) and p
 )
 GLOB = re.compile(r"[*?\[]")
@@ -380,457 +213,6 @@ def project_root() -> Path:
     return checkout(here)
 
 
-# --- Tokens ----------------------------------------------------------------------------------
-
-
-@dataclass
-class Token:
-    """A word (`op` is None) or an operator. A heredoc operator holds its delimiter as `text`."""
-
-    op: str | None = None
-    # The word as bash reads it, quotes removed, expansions left as written.
-    text: str = ""
-    # The unquoted characters of the word; each quoted character is a NUL.
-    bare: str = ""
-    # True when bash substitutes part of the word: `$`, a backtick, `$( )`, `${ }`, `$'...'`. For
-    # a heredoc: an unquoted delimiter and a body with `$` or a backtick.
-    dynamic: bool = False
-    # A heredoc body as written. A shell that reads it runs it as a script.
-    body: str = ""
-
-
-def literal(word: Token) -> bool:
-    """True for a word bash passes on as written: no expansion, glob, brace list or leading `~`."""
-    return not word.dynamic and not EXPANDS.search(word.bare) and not word.bare.startswith("~")
-
-
-def home_path(word: Token) -> bool:
-    """True for an unquoted `~` or `~/...` with no other expansion: bash puts the home folder in."""
-    return (
-        not word.dynamic
-        and not EXPANDS.search(word.bare)
-        and (word.bare == "~" or word.bare.startswith("~/"))
-    )
-
-
-def computed(word: Token) -> bool:
-    """True for a command word whose program the guard cannot read: `$cmd`, a glob, a brace list."""
-    return word.dynamic or (bool(EXPANDS.search(word.bare)) and word.text not in ("[", "[["))
-
-
-def closing(text: str, start: int, open_: str, close: str) -> int:
-    """The index of the `close` that matches `text[start]`, skipping quotes and escapes.
-
-    In a `(` substitution a `#` that starts a word opens a comment, and the `)` after a `case`
-    pattern closes nothing, as in bash: `$(echo # )` runs on to the next line.
-    """
-    depth = 0
-    cases: list[int] = []
-    i = start
-    while i < len(text):
-        char = text[i]
-        if char == "\\":
-            i += 2
-            continue
-        if char in "'\"":
-            end = i + 1
-            while end < len(text) and text[end] != char:
-                end += 2 if char == '"' and text[end] == "\\" else 1
-            i = end + 1
-            continue
-        if open_ == "(" and i > start and text[i - 1] in WORD_START:
-            if char == "#":
-                newline = text.find("\n", i)
-                i = len(text) if newline < 0 else newline
-                continue
-            if (keyword := CASE_WORD.match(text, i)) and command_position(text[start + 1 : i]):
-                if keyword.group(1) == "case":
-                    cases.append(depth)
-                elif cases:
-                    cases.pop()
-                i = keyword.end()
-                continue
-        if char == open_:
-            depth += 1
-        elif char == close and cases and depth == cases[-1]:
-            pass
-        elif char == close:
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    raise ParseError(f"an unclosed `{open_}`")
-
-
-def command_position(before: str) -> bool:
-    """True when a word after the text `before` names a command: `case` there opens a case."""
-    before = before.rstrip(" \t")
-    return not before or before[-1] in "(;&|\n" or before.split()[-1] in KEYWORD_BEFORE
-
-
-def parse(command: str) -> tuple[list[Token], list[str]]:
-    """The tokens of the command, and the text of each substitution in it.
-
-    Quotes, backslashes, `$( )`, `${ }`, backticks, `<( )`, comments and heredoc bodies are read
-    as bash reads them. A substitution stays inside its word. Raises ParseError on an unclosed
-    quote or substitution.
-    """
-    tokens: list[Token] = []
-    subs: list[str] = []
-    pending: list[tuple[Token, str, bool, bool]] = []
-    n = len(command)
-    word: Token | None = None
-
-    def put(text: str, quoted: bool = False, dynamic: bool = False) -> None:
-        nonlocal word
-        if word is None:
-            word = Token()
-        word.text += text
-        word.bare += "\0" * len(text) if quoted else text
-        word.dynamic |= dynamic
-
-    def flush() -> None:
-        nonlocal word
-        if word is not None:
-            tokens.append(word)
-            word = None
-
-    def dollar(i: int) -> int:
-        following = command[i + 1 : i + 2]
-        if following in ("(", "{"):
-            end = closing(command, i + 1, following, ")" if following == "(" else "}")
-            subs.append(command[i + 2 : end])
-            put(command[i : end + 1], dynamic=True)
-            return end + 1
-        put("$", dynamic=bool(EXPANSION_START.match(following)))
-        return i + 1
-
-    def backtick(i: int) -> int:
-        end = i + 1
-        while end < n and command[end] != "`":
-            end += 2 if command[end] == "\\" else 1
-        if end >= n:
-            raise ParseError("an unclosed backtick")
-        subs.append(command[i + 1 : end])
-        put(command[i : end + 1], dynamic=True)
-        return end + 1
-
-    def double(i: int) -> int:
-        put("", quoted=True)
-        while i < n:
-            char = command[i]
-            if char == '"':
-                return i + 1
-            if char == "\\" and i + 1 < n and command[i + 1] in '$`"\\\n':
-                if command[i + 1] != "\n":
-                    put(command[i + 1], quoted=True)
-                i += 2
-            elif char == "$":
-                i = dollar(i)
-            elif char == "`":
-                i = backtick(i)
-            else:
-                put(char, quoted=True)
-                i += 1
-        raise ParseError("an unclosed double quote")
-
-    def bodies(i: int) -> int:
-        for token, delimiter, quoted, strip in pending:
-            lines: list[str] = []
-            while i < n:
-                end = command.find("\n", i)
-                end = n if end < 0 else end
-                line = command[i:end]
-                i = end + 1
-                if (line.lstrip("\t") if strip else line) == delimiter:
-                    break
-                lines.append(line)
-            body = "\n".join(lines)
-            token.body = body
-            if not quoted and ("$" in body or "`" in body):
-                token.dynamic = True
-                subs.append(body)
-        pending.clear()
-        return min(i, n)
-
-    i = 0
-    while i < n:
-        char = command[i]
-        if char in " \t\r":
-            flush()
-            i += 1
-        elif char == "#" and word is None:
-            while i < n and command[i] != "\n":
-                i += 1
-        elif char == "\\":
-            if command[i + 1 : i + 2] == "\n":
-                i += 2
-            else:
-                put(command[i + 1 : i + 2] or "\\", quoted=True)
-                i += 2
-        elif char == "'":
-            end = command.find("'", i + 1)
-            if end < 0:
-                raise ParseError("an unclosed single quote")
-            put(command[i + 1 : end], quoted=True)
-            i = end + 1
-        elif char == "$" and command[i + 1 : i + 2] == "'":
-            end = i + 2
-            while end < n and command[end] != "'":
-                end += 2 if command[end] == "\\" else 1
-            if end >= n:
-                raise ParseError("an unclosed $' quote")
-            put(command[i : end + 1], dynamic=True)
-            i = end + 1
-        elif char == '"':
-            i = double(i + 1)
-        elif char == "$":
-            i = dollar(i)
-        elif char == "`":
-            i = backtick(i)
-        elif char in "<>" and command[i + 1 : i + 2] == "(":
-            end = closing(command, i + 1, "(", ")")
-            subs.append(command[i + 2 : end])
-            put(command[i : end + 1], dynamic=True)
-            i = end + 1
-        else:
-            op = next((o for o in OPERATORS if command.startswith(o, i)), None)
-            if op is None:
-                put(char)
-                i += 1
-                continue
-            prefix = ""
-            if op[0] in "<>" and word is not None and word.bare.isdigit():
-                prefix, word = word.text, None
-            flush()
-            i += len(op)
-            if op in ("<<", "<<-"):
-                found = DELIMITER.match(command, i)
-                if not found:
-                    raise ParseError("a heredoc delimiter it cannot read")
-                raw = found.group(1)
-                plain = not re.search(r"""['"\\]""", raw)
-                delimiter = DELIMITER_PART.sub(
-                    lambda part: next(g for g in part.groups() if g is not None), raw
-                )
-                token = Token(op=prefix + op, text=delimiter)
-                tokens.append(token)
-                pending.append((token, delimiter, not plain, op == "<<-"))
-                i = found.end()
-            else:
-                tokens.append(Token(op=prefix + op))
-                if op == "\n" and pending:
-                    i = bodies(i)
-    flush()
-    return tokens, subs
-
-
-def is_heredoc(token: Token) -> bool:
-    return token.op is not None and token.op.lstrip("0123456789") in ("<<", "<<-")
-
-
-def simple_commands(tokens: list[Token]) -> list[list[Token]]:
-    """The words of each simple command. A redirection target is not a word of its command."""
-    out: list[list[Token]] = [[]]
-    target = False
-    for token in tokens:
-        if token.op is None:
-            if target:
-                target = False
-            else:
-                out[-1].append(token)
-        elif token.op in SEPARATORS:
-            out.append([])
-        elif not is_heredoc(token):
-            target = True
-    return [simple for simple in out if simple]
-
-
-def command_word(words: list[Token]) -> int | None:
-    """The index of the word that names the program, after assignments and compound keywords."""
-    for i, word in enumerate(words):
-        if ASSIGNMENT.match(word.bare) or (literal(word) and word.text in RESERVED):
-            continue
-        return i
-    return None
-
-
-def unquote(text: str) -> str:
-    return re.sub(r"[\"'\\]", "", text)
-
-
-def involves_git(tokens: list[Token], subs: list[str], depth: int = 0) -> bool:
-    """True when the command may run git.
-
-    That is when a de-quoted word has the basename `git`, when a substitution holds the word `git`
-    (`GIT_WORD`), or when a command word is computed (`$cmd`, a glob, a brace list, `$cmd` after a
-    runner). A word with a piece `git` counts when a shell, `eval` or `watch` is in the command,
-    and the words after one are read as commands too.
-    """
-    words = [token for token in tokens if token.op is None]
-    if any(Path(word.text).name == "git" for word in words):
-        return True
-    if any(GIT_WORD.search(unquote(sub)) for sub in subs):
-        return True
-    if any(Path(word.text).name in SCRIPT_TAKERS for word in words) and (
-        any(
-            Path(piece).name == "git" for word in words for piece in PIECE.split(word.text) if piece
-        )
-        or any("git" in unquote(token.body) for token in tokens if is_heredoc(token))
-    ):
-        return True
-    for simple in simple_commands(tokens):
-        head = command_word(simple)
-        if head is None:
-            continue
-        if computed(simple[head]):
-            return True
-        if Path(simple[head].text).name in RUNNERS and any(
-            w.text.startswith(("$", "`")) for w in simple[head + 1 :]
-        ):
-            return True
-        for k, word in enumerate(simple):
-            if Path(word.text).name not in SCRIPT_TAKERS or depth >= 3:
-                continue
-            for script in simple[k + 1 :]:
-                if script.text.startswith("-"):
-                    continue
-                try:
-                    inner = parse(script.text)
-                except ParseError:
-                    if "git" in script.text:
-                        return True
-                    continue
-                if involves_git(*inner, depth=depth + 1):
-                    return True
-    return False
-
-
-# --- Shapes ----------------------------------------------------------------------------------
-
-
-def steps(tokens: list[Token]) -> list[tuple[list[Token], str]]:
-    """The tokens split at `&&`, `;` and newlines, each part with the joiner after it."""
-    out: list[tuple[list[Token], str]] = []
-    current: list[Token] = []
-    for token in tokens:
-        if token.op in JOINERS:
-            out.append((current, token.op))
-            current = []
-        else:
-            current.append(token)
-    out.append((current, ";"))
-    return out
-
-
-def text_of(tokens: list[Token]) -> str:
-    return " ".join(token.text if token.op is None else token.op for token in tokens)
-
-
-def stage_words(stage: list[Token], first: bool) -> list[Token]:
-    """The words of one pipeline stage. Raises Refused for a redirection the shapes do not allow.
-
-    Allowed: `N>&M`, output to `/dev/null`, a `<<<` here-string, and, on the git stage only, a
-    heredoc whose body bash does not expand.
-    """
-    words: list[Token] = []
-    k = 0
-    while k < len(stage):
-        token = stage[k]
-        k += 1
-        if token.op is None:
-            words.append(token)
-            continue
-        if is_heredoc(token):
-            if not first:
-                raise shape("a heredoc after a pipe")
-            if token.dynamic:
-                raise shape(
-                    f"a heredoc body that bash expands (quote the delimiter: <<'{token.text}')"
-                )
-            continue
-        target = stage[k] if k < len(stage) and stage[k].op is None else None
-        k += 1
-        op = token.op.lstrip("0123456789")
-        if target is None or not literal(target):
-            raise shape(f"the redirection `{token.op}` without a literal target")
-        if op in (">&", "<&") and re.fullmatch(r"\d+-?|-", target.text):
-            continue
-        if op in (">", ">>", "&>", "&>>", ">|") and target.text == "/dev/null":
-            continue
-        if op == "<<<":
-            continue
-        raise shape(f"the redirection `{token.op} {target.text}` (redirect only to /dev/null)")
-    return words
-
-
-def reader_word(word: Token) -> bool:
-    """True for a word a reader may take: a literal word, `[`, or one whose only expansion is
-    `$?`."""
-    if word.text == "[" and not word.dynamic:
-        return True
-    if literal(word):
-        return True
-    rest = word.text.replace(STATUS, "")
-    return (
-        not any(mark in rest for mark in ("$", "`", "<(", ">("))
-        and not EXPANDS.search(word.bare)
-        and not word.bare.startswith("~")
-    )
-
-
-def filter_refusal(words: list[Token], programs: set[str] = FILTERS) -> str | None:
-    """Why these words are refused as a reader, or None for an allowed reader.
-
-    `programs` names the readers allowed: FILTERS after a pipe, READERS for a step of its own.
-    """
-    name = words[0].text
-    if words[0].dynamic or name not in programs or not reader_word(words[0]):
-        return f"the pipe into `{name}`"
-    if bad := next((w for w in words[1:] if not reader_word(w)), None):
-        return f"the computed argument `{bad.text}` of `{name}`"
-    args = [w.text for w in words[1:]]
-    if name == "printf" and any(a.startswith("-v") for a in args):
-        return "`printf -v`, which sets a variable"
-    if name == "sed":
-        options = [a for a in args if a.startswith("-")]
-        scripts = [a for a in args if not a.startswith("-")]
-        if "-n" not in options or any(o not in ("-n", "-E", "-r") for o in options):
-            return "`sed` without `-n`, or with an option other than `-n`, `-E` or `-r`"
-        if not scripts or not SED_SCRIPT.match(scripts[0]):
-            return f"the `sed` script `{scripts[0] if scripts else ''}` (only `N,Mp` and `/re/p`)"
-    if name == "awk":
-        rest = iter(args)
-        program = None
-        for arg in rest:
-            if arg in ("-F", "-v"):
-                next(rest, None)
-            elif arg.startswith(("-F", "-v")) and len(arg) > 2:
-                continue
-            elif arg.startswith("-"):
-                return f"the `awk` option `{arg}` (only `-F` and `-v`)"
-            else:
-                program = arg
-                break
-        if program is None or AWK_UNSAFE.search(program):
-            return "an `awk` program that is missing or holds `system`, `|`, `>` or `@load`"
-    if name == "rg" and any(a.startswith("--pre") for a in args):
-        return "`rg --pre`, which runs a program"
-    if name == "sort":
-        for arg in args:
-            option = arg.split("=", 1)[0]
-            if (
-                len(option) > 2
-                and ("--output".startswith(option) or "--compress-program".startswith(option))
-            ) or (re.match(r"^-[A-Za-z]*o", arg) and not arg.startswith("--")):
-                return f"`sort {arg}`, which writes a file or runs a program"
-    if name == "uniq" and any(not a.startswith("-") for a in args):
-        return "`uniq` with a file argument (it writes the second one)"
-    if name == "less" and any(not re.fullmatch(r"-[RSFXN]+", a) for a in args):
-        return "`less` with an option other than `-R`, `-S`, `-F`, `-X` or `-N`"
-    return None
-
-
 def config_key_refusal(setting: str) -> str | None:
     """Why `git -c <setting>` is refused, or None for an allowlisted key."""
     key, _, value = setting.partition("=")
@@ -853,38 +235,40 @@ def env_allowed(name: str) -> bool:
 
 def env_refusal(name: str) -> str:
     return (
-        f"Do not set {name} in a command that runs git. Such a command may set only "
-        f"{', '.join(sorted(ENV_ALLOW))} and LC_*: any other variable can make Git, or a "
-        "program it starts, run or read something else."
+        f"Do not set {name} in a command that runs git: it can make Git, or a program it starts, "
+        "run or read something else. In front of a git change, only "
+        f"{', '.join(sorted(ENV_ALLOW))} and LC_* may stand."
     )
 
 
-def git_step(words: list[Token]) -> tuple[list[str], list[str]]:
-    """The git arguments after the global flags, and each `-C` path, of a step that is git.
+def split_call(words: tuple[Token, ...]) -> tuple[list[Token], list[Token], str | None]:
+    """The git arguments from the subcommand on, each `-C` path, and the option that moves git to
+    another repository.
 
-    Raises Refused for a variable off the allowlist, a computed argument, a refused `-c` key and a
-    flag that moves git to another repository or another set of programs.
+    Raises Refused for a computed subcommand, a refused `-c` key and an option that makes git run
+    other programs.
     """
-    i = 0
-    while i < len(words) and (found := ASSIGNMENT.match(words[i].bare)):
-        if not env_allowed(found.group(1)):
-            raise Refused(env_refusal(found.group(1)))
-        if not literal(words[i]):
-            raise shape(f"the computed value of `{words[i].text}`")
-        i += 1
-    args = [os.path.expanduser(w.text) if home_path(w) else w.text for w in words[i + 1 :]]
-    if bad := next((w for w in words[i + 1 :] if not literal(w) and not home_path(w)), None):
-        raise shape(f"the computed git argument `{bad.text}`")
-    moves: list[str] = []
-    while args and args[0].startswith("-"):
-        flag = args.pop(0)
+    rest = list(words)
+    moves: list[Token] = []
+    elsewhere: str | None = None
+    while rest:
+        if not literal(rest[0]):
+            raise Refused(
+                f"workspace-guard cannot tell which command `git {rest[0].text}` runs. Write the "
+                "git subcommand, and each option before it, literally."
+            )
+        if not rest[0].text.startswith("-"):
+            break
+        flag = rest.pop(0).text
         if flag in ("-C", "-c"):
-            if not args:
-                raise shape(f"`git {flag}` without a value")
-            value = args.pop(0)
+            if not rest:
+                raise Refused(f"`git {flag}` needs a value.")
+            value = rest.pop(0)
             if flag == "-C":
                 moves.append(value)
-            elif refusal := config_key_refusal(value):
+            elif not literal(value):
+                raise Refused(f"Write the value of `git -c {value.text}` literally.")
+            elif refusal := config_key_refusal(value.text):
                 raise Refused(refusal)
         elif flag.startswith("-c"):
             if refusal := config_key_refusal(flag[2:]):
@@ -892,86 +276,21 @@ def git_step(words: list[Token]) -> tuple[list[str], list[str]]:
         elif flag.startswith("--config-env"):
             raise Refused("Do not set Git configuration through --config-env in an agent command.")
         elif flag.startswith("-C"):
-            moves.append(flag[2:])
-        elif flag.startswith(("--git-dir", "--work-tree", "--bare", "--namespace")):
-            raise Refused("Use a worktree path with git -C, not an alternate Git directory.")
-        elif flag.startswith("--exec-path"):
+            moves.append(Token(text=flag[2:], bare=flag[2:]))
+        elif flag.startswith("--exec-path="):
             raise Refused(
                 "Do not set --exec-path in an agent command: it makes Git run programs from "
                 "another folder."
             )
-    return args, moves
+        elif flag.startswith(ELSEWHERE):
+            elsewhere = flag
+            if flag in ELSEWHERE[:4] and rest:
+                rest.pop(0)
+    return rest, moves, elsewhere
 
 
-def pipe_refusal(stages: list[list[Token]]) -> str | None:
-    """Why the stages after the first are refused, or None when each one is a plain filter."""
-    for stage in stages[1:]:
-        filtered = stage_words(stage, first=False)
-        if not filtered:
-            return "an empty pipe stage"
-        if refusal := filter_refusal(filtered):
-            return refusal
-    return None
-
-
-def read_step(step: list[Token]) -> str | tuple[list[str], list[str]] | None:
-    """The path of a `cd` step, the `git_step` result of a git step, or None for a reader step.
-
-    Raises Refused for every other step.
-    """
-    if blocked := next((t for t in step if t.op in SEPARATORS and t.op != "|"), None):
-        names = {
-            "||": "`||`",
-            "&": "a background `&`",
-            "|&": "`|&`",
-            "(": "a subshell or function",
-            ")": "a subshell or function",
-            ";;": "a `case` command",
-            ";&": "a `case` command",
-        }
-        raise shape(names.get(blocked.op or "", f"`{blocked.op}`"))
-    stages: list[list[Token]] = [[]]
-    for token in step:
-        if token.op == "|":
-            stages.append([])
-        else:
-            stages[-1].append(token)
-    words = stage_words(stages[0], first=True)
-    head = command_word(words)
-    if head is None:
-        raise shape(f"the step `{text_of(step)}`, which runs no command")
-    name = words[head].text
-    if len(words) and words[0].text == "cd" and literal(words[0]):
-        if (
-            len(stages) > 1
-            or len(words) != 2
-            or not (literal(words[1]) or home_path(words[1]))
-            or words[1].text in ("", "-")
-            or words[1].text.startswith("-")
-        ):
-            raise shape(f"`{text_of(step)}`, which is not `cd` with one literal path")
-        return os.path.expanduser(words[1].text) if home_path(words[1]) else words[1].text
-    if head == 0 and name in READERS:
-        if refusal := filter_refusal(words, READERS) or pipe_refusal(stages):
-            raise shape(refusal)
-        return None
-    if (
-        name != "git"
-        or not literal(words[head])
-        or any(literal(w) and w.text in RESERVED for w in words[:head])
-    ):
-        if any(literal(w) and w.text in RESERVED for w in words[: head + 1]):
-            why = "a shell keyword such as `if`, `{`, `!` or `time`"
-        elif computed(words[head]):
-            why = f"workspace-guard cannot tell what `{name}` runs, so name the command literally"
-        elif Path(name).name in RUNNERS:
-            why = f"`{name}` is a runner that starts another command"
-        else:
-            why = "it is not `cd` or `git`"
-        raise shape(f"the step `{text_of(step)}` ({why})")
-    if refusal := pipe_refusal(stages):
-        raise shape(refusal)
-    return git_step(words)
+def path_text(word: Token) -> str:
+    return os.path.expanduser(word.text) if home_path(word) else word.text
 
 
 @functools.cache
@@ -1054,67 +373,22 @@ def require_shared(directory: Path, root: Path) -> None:
     common = common_dir(root)
     shared = common.parent
     why = (
-        "A repository there can hold configuration that runs a program. "
-        "Run git only inside this checkout and its worktrees."
+        "A git change there can harm work that this project does not own. "
+        "Change git state only inside this checkout and its worktrees."
     )
     if not directory.is_relative_to(shared):
-        raise Refused(f"git would run in {directory}, outside this checkout ({shared}). {why}")
+        raise Refused(f"git would write in {directory}, outside this checkout ({shared}). {why}")
     try:
         theirs = common_dir(directory)
     except (subprocess.SubprocessError, OSError) as error:
         raise Refused(
-            f"git would run in {directory}, which is not a directory of this repository. {why}"
+            f"git would write in {directory}, which is not a directory of this repository. {why}"
         ) from error
     if theirs != common:
         raise Refused(
-            f"git would run in {directory}, a nested repository ({theirs}), not this one "
+            f"git would write in {directory}, a nested repository ({theirs}), not this one "
             f"({common}). {why}"
         )
-
-
-def read_only(args: list[str]) -> bool:
-    """True for a git command that changes no state: a READ_ONLY subcommand, a remote read, a
-    config read or a tag listing."""
-    if not args:
-        return True
-    sub, *rest = args
-    if sub == "remote":
-        return bool(REMOTE_READS.match(" ".join(rest)))
-    if sub == "config":
-        return config_read(rest)
-    if sub == "tag":
-        return not rest or "-l" in rest or "--list" in rest
-    return sub in READ_ONLY
-
-
-def config_read(rest: list[str]) -> bool:
-    """True for a `git config` that only reads: `get`, `list`, a read option, or one key alone.
-
-    A write option, abbreviated or not, makes it a write even beside a read option.
-    """
-    positional: list[str] = []
-    reads = False
-    words = iter(rest)
-    for arg in words:
-        if long_flag(arg, CONFIG_WRITES) or re.match(r"^-[A-Za-z]*e", arg):
-            return False
-        if arg in CONFIG_READS:
-            reads = True
-        elif arg == "-f" or (long_flag(arg, CONFIG_VALUES) and "=" not in arg):
-            next(words, None)
-        elif not arg.startswith("-"):
-            positional.append(arg)
-    if positional[:1] in (["get"], ["list"]):
-        return True
-    return reads or (len(positional) == 1 and CONFIG_KEY.match(positional[0]) is not None)
-
-
-def long_flag(arg: str, flags: tuple[str, ...]) -> str | None:
-    """The flag of `flags` that `arg` names in full, abbreviated or with `=value`, or None."""
-    name = arg.split("=", 1)[0]
-    if not arg.startswith("--") or len(name) <= 2:
-        return None
-    return next((f for f in flags if f.startswith(name)), None)
 
 
 def clone_refusal(rest: list[str]) -> str | None:
@@ -1175,25 +449,57 @@ def flag_refusal(args: list[str]) -> str | None:
     return None
 
 
-def refspec_moves(sub: str, rest: list[str]) -> bool:
-    """True when `git fetch` or `git pull` writes a local ref other than a remote-tracking one.
-
-    A refspec `src:dst` writes `dst` as `update-ref` does, and `--stdin` and `--refmap` bring
-    more refspecs. The first operand is the repository, which may be `host:path`.
-    """
-    if sub not in ("fetch", "pull"):
-        return False
+def refspecs(rest: list[str]) -> list[str] | None:
+    """The refspecs in the arguments of `git fetch` or `git pull`, or None when an option brings
+    more of them. The first operand is the repository, which may be `host:path`."""
     operands: list[str] = []
     words = iter(rest)
     for arg in words:
         if long_flag(arg, REFSPEC_FLAGS):
-            return True
+            return None
         if (long_flag(arg, FETCH_VALUES) and "=" not in arg) or arg in ("-j", "-o", "-s", "-X"):
             next(words, None)
         elif not arg.startswith("-"):
             operands.append(arg)
-    targets = [spec.split(":", 1)[1] for spec in operands[1:] if ":" in spec]
+    return operands[1:]
+
+
+def refspec_moves(sub: str, rest: list[str]) -> bool:
+    """True when `git fetch` or `git pull` writes a local ref other than a remote-tracking one: a
+    refspec `src:dst` writes `dst` as `update-ref` does."""
+    if sub not in ("fetch", "pull"):
+        return False
+    specs = refspecs(rest)
+    if specs is None:
+        return True
+    targets = [spec.split(":", 1)[1] for spec in specs if ":" in spec]
     return any(target and not target.startswith("refs/remotes/") for target in targets)
+
+
+def fetch_refusal(words: list[Token], call: Call) -> str | None:
+    """Why a `git fetch` with computed words is refused, or None.
+
+    A variable that the command sets stands for each of its values. Of the other computed words,
+    only one that can be a refspec counts, and a refspec that writes `refs/remotes/` passes.
+    """
+    choices: list[list[list[str]]] = []
+    for word in words[1:]:
+        values = known_values(word.text, call.values) if word.dynamic else []
+        known = bool(values) and not any("$" in value or "`" in value for value in values)
+        choices.append([value.split() for value in values] if known else [[word.text]])
+    for picked in itertools.product(*choices):
+        rest = list(itertools.chain.from_iterable(picked))
+        if refspec_moves("fetch", rest):
+            return f"Never move a branch ref alone. Run `{LAND}` from your worktree."
+        specs = [*(refspecs(rest) or []), *(arg for arg in rest if arg == APPENDED.text)]
+        for spec in specs:
+            if ("$" in spec or "`" in spec) and ":refs/remotes/" not in spec:
+                shown = "that a runner appends" if spec == APPENDED.text else f"`{spec}`"
+                return (
+                    f"workspace-guard cannot tell which ref `git fetch` writes with the refspec "
+                    f"{shown}. Write each refspec literally, or fetch with no refspec."
+                )
+    return None
 
 
 def names_repository(word: str, cwd: Path, common: Path) -> bool:
@@ -1222,22 +528,27 @@ def owned(target: Path, shared: Path, session: str | None) -> bool:
         return False
 
 
-def reason(
-    args: list[str], cwd: Path, own: Path, after_other: bool, session: str | None = None
-) -> str | None:
+def always_refused(args: list[str]) -> str | None:
+    """Why `git <args>` is refused in every folder and every form, or None."""
     sub, *rest = args
     if refspec_moves(sub, rest):
         return f"Never move a branch ref alone. Run `{LAND}` from your worktree."
-    if sub == "reflog" and rest[:1] in (["expire"], ["delete"]):
+    if sub == "reflog":
         return "Never expire or delete reflog entries: they are how lost work is found again."
-    if read_only(args) or sub == "fetch":
-        return None
     if sub == "stash":
         return "Never stash: every worktree shares the stash stack."
     if sub == "add" and any(
         x in ("-A", "--all", ".", ":/", "*") or (x.startswith("-") and "A" in x) for x in rest
     ):
         return "Stage the named files you changed; never stage the whole checkout."
+    return None
+
+
+def reason(
+    args: list[str], cwd: Path, own: Path, after_other: bool, session: str | None = None
+) -> str | None:
+    """Why the change `git <args>` in `cwd` is refused, by the rules of ownership, or None."""
+    sub, *rest = args
     target = checkout(cwd)
     common = Path(git(target, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
     shared = common.parent
@@ -1266,7 +577,8 @@ def reason(
         return None
     if sub == "config":
         return "Do not change shared Git configuration from an agent command."
-    if sub == "update-ref" or (sub == "branch" and any(x in rest for x in ("-f", "-M", "--force"))):
+    moves_ref = sub == "branch" and any(x in rest for x in ("-f", "-M", "--force"))
+    if sub == "update-ref" or (moves_ref and not lost_work.deletes_branch(rest)):
         return f"Never move a branch ref alone. Run `{LAND}` from your worktree."
     if sub == "push" and any(names_repository(x, cwd, common) for x in rest):
         return f"Run `{LAND}` to update the local base branch; do not push into a checkout by hand."
@@ -1285,8 +597,8 @@ def reason(
             "worktree that `ah worktree add` or `ah worktree claim` made for this session is yours "
             "from any checkout."
         )
-    if sub in ("restore", "checkout", "clean") and any(
-        (cwd / path).is_dir() for path in rest if not path.startswith("-")
+    if sub in ("restore", "checkout") and any(
+        path in WHOLE_TREE or (cwd / path).is_dir() for path in rest if not path.startswith("-")
     ):
         return "Restore only named files you own, never a directory."
     return None
@@ -1363,77 +675,153 @@ def move_target_refusal(target: str, cwd: Path, shared: Path, after_other: bool)
     return None
 
 
-def check_shapes(
-    tokens: list[Token], cwd: Path, root: Path, session: str | None = None
-) -> str | None:
-    """Why the command is refused, or None. Each git step is checked in every directory it may
-    run in.
+def message_values(args: list[Token]) -> set[int]:
+    """The indexes of the message values of a commit, tag or merge, which bash may compute."""
+    if args[0].text not in ("commit", "tag", "merge"):
+        return set()
+    found: set[int] = set()
+    for k, word in enumerate(args):
+        if word.text.startswith("--message=") or re.match(r"-m.", word.text):
+            found.add(k)
+        elif word.text == "--message" or re.fullmatch(r"-[A-Za-z]*m", word.text):
+            found.add(k + 1)
+    return found
 
-    A `cd` that fails leaves the directory as it was, and `&&` then skips to the next `;`. So the
-    directories after a `;` are those after the last step plus each one a failed `cd` left.
-    """
-    dirs = frozenset({cwd})
-    stopped: set[Path] = set()
-    own: Path | None = None
-    after_other = False
-    for step, joiner in steps(tokens):
-        if step:
-            allowed = read_step(step)
-            if allowed is None:
-                after_other = True
-            elif isinstance(allowed, str):
-                after_other = True
-                stopped |= dirs
-                dirs = frozenset((d / allowed).resolve() for d in dirs)
-            else:
-                args, moves = allowed
-                for start in sorted(dirs):
-                    directory = start
-                    for move in moves:
-                        directory = (directory / move).resolve()
-                    if planned := planned_worktree(directory, root):
-                        directory = planned
-                    require_shared(directory, root)
-                    if refusal := flag_refusal(args):
-                        return refusal
-                    if not read_only(args):
-                        own = own or checkout(cwd)
-                        if denied := reason(args, directory, own, after_other, session):
-                            return denied
-        if joiner != "&&":
-            dirs = dirs | stopped
-            stopped = set()
+
+def form_refusal(call: Call, args: list[Token]) -> str | None:
+    """Why a change is not in the plain form, or None. The guard can judge no other form."""
+    text = " ".join(word.text for word in args)
+    alone = "Run that git step in a Bash call of its own, with literal arguments."
+    if call.hidden:
+        return (
+            f"workspace-guard refused the git change `git {text}` inside {call.hidden}: it cannot "
+            f"tell what the change reaches there. {alone}"
+        )
+    for name in sorted(call.names):
+        if MOVES_REPOSITORY.fullmatch(name):
+            return env_refusal(name)
+    for word in call.prefix:
+        found = ASSIGNMENT.match(word.bare)
+        if found and not env_allowed(found.group(1)):
+            return env_refusal(found.group(1))
+        if not literal(word):
+            return f"workspace-guard refused the computed value `{word.text}` before git. {alone}"
+    messages = message_values(args)
+    for k, word in enumerate(args):
+        if k not in messages and not literal(word) and not home_path(word):
+            return (
+                f"workspace-guard refused the computed argument `{word.text}` of the git change "
+                f"`git {args[0].text}`. {alone}"
+            )
+    if call.expanded is not None:
+        return (
+            f"workspace-guard refused a heredoc body that bash expands, for `git {args[0].text}`. "
+            f"Quote the delimiter: <<'{call.expanded}'."
+        )
     return None
 
 
-def check_command(command: str, cwd: Path, session: str | None = None) -> str | None:
-    """Why the command is refused when it runs in `cwd`, or None."""
-    if "GIT_CONFIG" in unquote(command):
-        return "Do not set Git configuration through GIT_CONFIG* variables in an agent command."
-    try:
-        tokens, subs = parse(command)
-    except ParseError as error:
-        # Bash runs each line before the one it cannot parse, and `$X stash` there can be git.
-        computes = "\n" in command.rstrip("\n") and re.search(r"[$`]", command)
-        if "git" not in unquote(command) and not computes:
+class Workspace:
+    """The checkout that the command starts in, and what its git steps did so far."""
+
+    def __init__(self, cwd: Path, session: str | None) -> None:
+        self.cwd = cwd
+        self.session = session
+        # The refs that earlier steps delete, by the Git directory of their repository.
+        self.gone: dict[Path, frozenset[str]] = {}
+
+    @functools.cached_property
+    def root(self) -> Path:
+        return project_root()
+
+    @functools.cached_property
+    def own(self) -> Path:
+        """The checkout of the session. Raises Refused outside the project."""
+        shared = shared_checkout(self.root)
+        if not self.cwd.is_relative_to(shared) and trusted_repo(self.cwd, self.root) is None:
+            raise Refused(
+                f"git would change a repository from {self.cwd}, outside this project ({shared}) "
+                "and its worktrees. Change git state only there, or in a repository that "
+                "`harness.workspace.repos` lists."
+            )
+        return checkout(self.cwd)
+
+    def refusal(self, args: list[str], start: Path, moves: list[str], after: bool) -> str | None:
+        """Why the change `git <args>` is refused from the folder `start`, or None."""
+        own = self.own
+        folder = functools.reduce(lambda at, move: (at / move).resolve(), moves, start)
+        planned = planned_worktree(folder, self.root)
+        folder = planned or folder
+        require_shared(folder, self.root)
+        if denied := reason(args, folder, own, after, self.session):
+            return denied
+        if planned:
             return None
-        return (
-            f"workspace-guard cannot parse this command ({error}), so it cannot check its Git use. "
-            "Balance its quotes, or put the text in a file and pass the file."
-        )
-    if not involves_git(tokens, subs):
+        common = common_dir(folder)
+        gone = self.gone.get(common, frozenset())
+        if lost := lost_work.refusal(args, folder, gone):
+            return lost
+        self.gone[common] = gone | lost_work.deleted_refs(folder, args)
         return None
-    root = project_root()
-    shared = shared_checkout(root)
-    if not cwd.is_relative_to(shared) and trusted_repo(cwd, root) is None:
+
+
+def git_refusal(call: Call, workspace: Workspace) -> str | None:
+    """Why one git call is refused, or None."""
+    words, moves, elsewhere = split_call(call.words)
+    args = [path_text(word) for word in words]
+    if refusal := flag_refusal(args):
+        return refusal
+    if name := next((n for n in sorted(call.names) if RUNS_PROGRAM.fullmatch(n)), None):
+        return env_refusal(name)
+    if read_only(args):
+        return None
+    if refusal := always_refused(args):
+        return refusal
+    if args[0] == "fetch":
+        return fetch_refusal(words, call)
+    if refusal := form_refusal(call, words):
+        return refusal
+    if elsewhere:
+        return f"Use a worktree path with git -C, not an alternate Git directory (`{elsewhere}`)."
+    if UNKNOWN in call.folders or not all(literal(m) or home_path(m) for m in moves):
         return (
-            f"git would run from {cwd}, outside this project ({shared}) and its worktrees. Run "
-            "git only there, or in a repository that `harness.workspace.repos` lists."
+            f"workspace-guard cannot tell in which folder `git {' '.join(args)}` runs. Write the "
+            "path of the `cd` or the `git -C` before it literally, in a Bash call of its own."
         )
-    return check_shapes(tokens, cwd, root, session)
+    for start in sorted(folder for folder in call.folders if folder is not UNKNOWN):
+        paths = [path_text(move) for move in moves]
+        if refusal := workspace.refusal(args, start, paths, call.after_other):
+            return refusal
+    return None
 
 
-def check(payload: dict[str, Any]) -> str | None:
+def check_command(command: str, cwd: Path, session: str | None = None) -> tuple[str, str] | None:
+    """The decision and its reason for the command when it runs in `cwd`, or None to pass it."""
+    found = scan(command, cwd)
+    if any(name.startswith("GIT_CONFIG") for name in found.names):
+        return "deny", (
+            "Do not set Git configuration through GIT_CONFIG* variables in an agent command."
+        )
+    if found.unparsed:
+        return "deny", (
+            f"workspace-guard cannot parse this command ({found.unparsed}), so it cannot check its "
+            "Git use. Balance its quotes, or put the text in a file and pass the file."
+        )
+    if found.computed:
+        return "deny", (
+            f"workspace-guard cannot tell what `{found.computed[0]}` runs, and it can be git. Name "
+            "the command literally."
+        )
+    workspace = Workspace(cwd, session)
+    for call in found.calls:
+        if call.program == "git" and (refusal := git_refusal(call, workspace)):
+            return "deny", refusal
+    if any(call.program == "gh" and deletes_repository(call.words) for call in found.calls):
+        return "ask", ASK_DELETE
+    return None
+
+
+def check(payload: dict[str, Any]) -> tuple[str, str] | None:
     if payload.get("tool_name") not in ("Bash", "exec_command", "shell_command"):
         return None
     fields = payload.get("tool_input") or {}
@@ -1445,23 +833,15 @@ def check(payload: dict[str, Any]) -> str | None:
 
 def main() -> int:
     try:
-        denied = check(json.load(sys.stdin))
+        verdict = check(json.load(sys.stdin))
     except Refused as error:
-        denied = str(error)
+        verdict = "deny", str(error)
+    except HarnessError as error:
+        verdict = "deny", f"workspace-guard refused the command: {error}"
     except (ValueError, IndexError, StopIteration, OSError, subprocess.SubprocessError) as error:
-        denied = f"Cannot check Git workspace ownership: {error}"
-    if denied:
-        print(
-            json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "PreToolUse",
-                        "permissionDecision": "deny",
-                        "permissionDecisionReason": denied,
-                    }
-                }
-            )
-        )
+        verdict = "deny", f"Cannot check Git workspace ownership: {error}"
+    if verdict:
+        hookio.decide(*verdict)
     return 0
 
 

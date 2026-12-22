@@ -3,11 +3,12 @@
 `ah work-status` reports what one session is doing, from its transcript, git and the saved audits.
 `ah work-status --repo` reports what the repository holds in flight, from git and the store alone.
 Both only read. `ah branch-audit` judges what each branch and worktree holds, and deletes only the
-rows the user names.
+rows the user names. `ah refusals` counts the Bash calls that a hook refused.
 
 ```bash
 python3 .claude/agent-harness/bin/ah work-status
 python3 .claude/agent-harness/bin/ah work-status --repo
+python3 .claude/agent-harness/bin/ah refusals --since 7
 ```
 
 ## work-status
@@ -132,6 +133,26 @@ The base comes from `harness.baseBranch`, the spec folders of the `obsolete-draf
 `specs.dirs` and `specs.archive`, and the land command of the plan footer from
 `harness.landCommand`. The config of the main checkout is read, whichever worktree runs it.
 
+### The removal of one worktree
+
+`ah worktree remove <name>` and `git worktree remove --force` follow one rule. They look at what
+the removal would lose, and an agent or the user reads the answer.
+
+| The worktree holds | Answer |
+|---|---|
+| A tracked file with a change that no commit holds. A staged new file counts as tracked. | Refused. The message names the files. |
+| A detached HEAD with a commit that no branch, tag or remote branch holds. | Refused. The message names the commits. |
+| A submodule with a changed tracked file, or with a commit that none of its remote-tracking refs holds. | Refused. The message names the submodule and the files or the commits. |
+| Untracked or ignored files only, such as scratch files. | Removed, with those files. |
+
+Run `git add <file>` for a new file that must stay. `ah worktree remove` keeps the branch. It
+refuses a worktree that another live session owns, by the test of the sweep below: the session in
+`lw-owner` wrote its transcript inside `branches.autoApply.staleHours`, or inside
+`branches.staleHours` while the sweep is off. A worktree of an ended session, and one with no
+owner, can go. The sweep keeps a stricter rule,
+because nobody watches it: an untracked file keeps the worktree. `harness.land.removeWorktree`
+keeps that stricter rule too.
+
 ### The worktree sweep
 
 The sweep removes the worktrees that a finished task leaves behind, with no command from the
@@ -197,3 +218,47 @@ prints one line on stderr and exits 0.
 - `branches.main` takes `before_apply`, a function that runs after the audit and before
   `--apply`. The cases pass one to stand in for a peer that writes while the plan waits.
 - `tests/fixtures/branch-audit/cases.json` holds every behaviour. A fix starts as a case there.
+
+## refusals
+
+`ah refusals` counts the Bash calls of a project that a PreToolUse hook refused. A guard that
+refuses harmless commands costs a turn each time, so this count shows whether the guards are
+precise. It reads the transcripts on this machine. No hook writes a log.
+
+```bash
+python3 .claude/agent-harness/bin/ah refusals --since 7
+python3 .claude/agent-harness/bin/ah refusals --since 14 --replay
+```
+
+```
+Bash calls since 2026-01-05 09:30 UTC: 1,200
+refused by a hook: 30 of 1,200 (2.5%)
+  workspace-guard  21
+  bash-read-guard  9
+
+still refused: 6 of 30 (20.0%)
+  workspace-guard  6
+```
+
+| Option | Does |
+|---|---|
+| `--since <days>` | Reads only the last days. Without it, every transcript counts. |
+| `--replay` | Gives each refused command to the installed guards again and prints how many still get a refusal. It runs none of the commands. |
+| `--show` | Lists the refused commands with the folder, the hook and the start of the reason. With `--replay`, it lists only the ones that are still refused. |
+| `--projects-root <folder>` | The transcript folders, by default `~/.claude/projects`. |
+
+- The command reads the transcripts of the main checkout and of its worktrees, with their
+  subagents. A call that a resumed session copied counts once.
+- The output holds no command text without `--show`. A command can hold a private value, so do not
+  paste that list into a public place.
+- A transcript names no hook. The command tells the hook from the text of the reason, and a reason
+  of no harness guard counts as `another hook`. The two env guards share some reasons, and those
+  count as `deny-env-reads or bash-read-guard`.
+- A replay gives each guard the folder and the session of the call. The disk is the disk of
+  today: a folder that is gone gets its own line. The first guard that refuses gets the count, so
+  the numbers per hook can differ from the first list.
+- The guards of the checkout that you run the command in answer. Run it from the main checkout:
+  a guard of a worktree refuses each git change in the main checkout, because that is not its own.
+- A guard that gives no verdict prints a `no verdict` line, and the command exits 1.
+
+`refusals.py` holds the count and the report, and `refusals_replay.py` holds the replay.

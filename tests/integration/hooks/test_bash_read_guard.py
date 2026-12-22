@@ -1,8 +1,9 @@
 """bash-read-guard refuses a reader of a credential file and lets the env engine run alone.
 
-The cases are the ones the Node hook passed, so the port keeps its behavior.
+A test with a general pattern makes the files that decide its verdict.
 """
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -48,16 +49,20 @@ GLOBS_REFUSED = [
     "cat b*.pem",
     "cat serv?r.key",
     "cat *.p[e]m",
-    "cat b*",
     "cat id_*",
-    "cat box.p*",
     "cat box.ke?",
     "cat box.[kp]e[my]",
     "cat ~/.ssh/i?_r*",
     "cat box.pe[[:alpha:]]",
     "cat .en[[=v=]]",
 ]
-GLOBS_ALLOWED = ["grep -rn foo --include=*.mts src", "cat src/a?.ts"]
+# A general pattern is a read only when a credential file matches it, and none does here.
+GLOBS_ALLOWED = [
+    "grep -rn foo --include=*.mts src",
+    "cat src/a?.ts",
+    "cat b*",
+    "cat box.p*",
+]
 EXPANSIONS_REFUSED = [
     "cat /srv/box.{pem,x}",
     "cat serv{er,x}.key",
@@ -621,11 +626,12 @@ PATHSPECS_ALLOWED = [
     "git log --oneline -- ':^**/dist/**' ':(exclude)*.lock'",
     "git log --oneline -- ':(top,exclude)**/dist/**'",
     "git grep -n 'a.*b'",
+    # git reads tracked files only, and the key of the project is not tracked.
+    "git grep -h . -- ':!*.md' '*'",
 ]
 PATHSPECS_REFUSED = [
     "git grep -h . -- '*.pem'",
     "git grep -h . -- '?env'",
-    "git grep -h . -- ':!*.md' '*'",
     "git grep -h . -- ':(top,exclude-x)?env'",
     "git grep -h . '?env'",
     "git grep -h -e x '?env'",
@@ -726,18 +732,28 @@ def test_expands_a_glob_in_a_literal_folder_and_refuses_only_a_real_credential(
         "wc -l skills/lw-land/*",
         f"cd {tree}/skills && wc -l lw-land/*",
         f"cd {tree}/skills/lw-land && cat *",
-        f"cat {tree}/envs/*",
-    ]
-    refused = [
-        f"cat {tree}/keys/*",
-        f"cat {tree}/envs/.e*",
-        f"cd {tree}/keys && cat *",
-        f"cat {tree}/linked/*",
-        f"(cd {tree}/skills/lw-land) && cat *",
         f"W={tree}; cat $W/skills/lw-land/*",
         f"shopt -s dotglob; cat {tree}/skills/lw-land/*",
         f"cat {tree}/empty/*",
         f"cat {tree}/missing/*",
+        f"cat {tree}/envs/*.md",
+        f"cat {tree}/envs/*",
+    ]
+    refused = [
+        f"cat {tree}/keys/*",
+        f"shopt -s dotglob; cat {tree}/envs/*",
+        f"W={tree}; cat $W/keys/*",
+        f"cat {tree}/k*/*",
+        f"cat {tree}/**/i*",
+        f"cat {tree}/{{keys,cli}}/*",
+        f"bash -c 'cat {tree}/keys/*'",
+        f"for f in {tree}/keys/*; do cat $f; done",
+        f"P={tree}/keys/*; cat $P",
+        f"cat < {tree}/keys/i*",
+        f"cat {tree}/envs/.e*",
+        f"cd {tree}/keys && cat *",
+        f"cat {tree}/linked/*",
+        f"(cd {tree}/skills/lw-land) && cat *",
     ]
 
     got = hook_project.verdicts(tree, HOOK, allowed + refused)
@@ -757,6 +773,7 @@ def test_reads_a_variable_file_name_in_a_literal_folder_as_a_glob(
         "cat $HOME/skills/lw-land/${F}",
         'cat "$OUT/$F"',
         "cat $F",
+        f"cd {tree} && cat skills/$F",
     ]
     refused = [
         f"cat {tree}/keys/$F",
@@ -765,7 +782,7 @@ def test_reads_a_variable_file_name_in_a_literal_folder_as_a_glob(
         "cat ./$F",
         "cat ~/keys/$F",
         "cat $HOME/envs/$F",
-        f"cd {tree} && cat skills/$F",
+        f"cd {tree} && cat keys/$F",
     ]
 
     got = hook_project.verdicts(tree, HOOK, allowed + refused)
@@ -774,37 +791,30 @@ def test_reads_a_variable_file_name_in_a_literal_folder_as_a_glob(
     assert list(zip(allowed + refused, got, strict=True)) == expected
 
 
-def test_trusts_a_listed_folder_only_in_a_command_of_plain_readers(tree: Path) -> None:
+def test_looks_at_the_folder_of_a_glob_whatever_else_the_command_runs(tree: Path) -> None:
     folder = f"{tree}/skills/lw-land"
-    allowed = [
-        f"wc -l {folder}/* {tree}/x.md; cat {tree}/y.md",
+    commands = [
         f"cat {folder}/* 2>/dev/null",
         f"cd {folder} && wc -l *",
         f"head -1 {tree}/cli/build.mjs; cat {folder}/* | grep x | head",
-    ]
-    refused = [
-        f"`ln -s /srv/k {folder}/z`; wc -l {folder}/* {tree}/x.md",
         f'wc -l {folder}/* "$(echo x)"',
         f"wc -l {folder}/* | python3",
         f"ls {tree} & wc -l {folder}/*",
-        f"cp -r /srv/vault/. {folder}/ && cat {folder}/*",
         f"cat {folder}/* > {tree}/out.txt",
         f"wc -l {folder}/* 2>&1 | head",
-        f"echo x | cat {folder}/*",
         f"eval true; cat {folder}/*",
         f"cat {folder}/* <(true)",
-        f"git checkout x -- . && wc -l {folder}/*",
         f"{tree}/bin/cat {folder}/*",
         f"rg --pre sh x {folder}/*",
         f"cat {folder}/* | sort -o {tree}/out.txt",
         f"less {folder}/*",
-        f'grep -e "$(ln -s /srv/k {folder}/z)" {folder}/*',
     ]
+    on_keys = [command.replace(folder, f"{tree}/keys") for command in commands]
 
-    got = hook_project.verdicts(tree, HOOK, allowed + refused)
+    got = hook_project.verdicts(tree, HOOK, commands + on_keys)
 
-    expected = [(c, "silent") for c in allowed] + [(c, "deny") for c in refused]
-    assert list(zip(allowed + refused, got, strict=True)) == expected
+    expected = [(c, "silent") for c in commands] + [(c, "deny") for c in on_keys]
+    assert list(zip(commands + on_keys, got, strict=True)) == expected
 
 
 # `ls` prints names and `find` with no action prints names. When their output reaches only the
@@ -959,26 +969,8 @@ def test_reads_a_plain_sed_script_as_a_pattern(
     assert list(zip(commands, got, strict=True)) == [(c, expected) for c in commands]
 
 
-def test_trusts_a_listing_after_a_sed_line_range(tree: Path) -> None:
-    (tree / "app" / "tests").mkdir(parents=True)
-    (tree / "app" / "tests" / "test_errors.py").write_text("x\n", encoding="utf-8")
-    allowed = [
-        "sed -n 160,170p docs/a.md; grep -rn x app/errors.py app/tests/test_*errors* 2>/dev/null"
-        " | head"
-    ]
-    refused = [
-        "sed -n 1e notes.txt; grep -rn x app/tests/test_*errors*",
-        "sed -i -n 1p notes.txt; grep -rn x app/tests/test_*errors*",
-    ]
-
-    got = hook_project.verdicts(tree, HOOK, allowed + refused)
-
-    expected = [(c, "silent") for c in allowed] + [(c, "deny") for c in refused]
-    assert list(zip(allowed + refused, got, strict=True)) == expected
-
-
-# A quoted body that `python3 -` or `node -` runs gets no glob scan when it calls no glob or
-# match function and starts no program or shell. The literal name scan still reads it.
+# A pattern in a heredoc body is a string of the program. Only a credential name and a pattern
+# that names a credential family count there.
 PROGRAM_BODIES_ALLOWED = [
     "cd /srv && python3 - <<'EOF'\n/** a comment */\nprint(1)\nEOF",
     "python3 - /srv/example/web/a.tsx <<'EOF'\nimport sys\np = sys.argv[1]\n"
@@ -989,6 +981,11 @@ PROGRAM_BODIES_ALLOWED = [
     "python3 - <<'EOF'\nold = r'(/v1/[A-Za-z0-9_.{}:/-]*[A-Za-z0-9_}])'\nprint(old)\nEOF",
     "node - <<'EOF'\nconst re = /v1\\/[a-z_*]*/;\nEOF",
     "cd /srv/example && python3 - <<'PY'\nprint('the repo keeps app/.env.example.')\nPY",
+    "python3 - <<EOF\n/** a comment */\nEOF",
+    "python3 - <<'EOF'\nimport glob\nprint(glob.glob(\"**/*.jsonl\"))\nEOF",
+    "python3 - <<'EOF'\nimport os\nos.system('cat *')\nEOF",
+    'cat > rules.json <<\'EOF\'\n{"ask": ["Bash(touch mark*)"]}\nEOF\npython3 check.py',
+    "cat > count.py <<'EOF'\nimport glob\nprint(glob.glob(\"**/*.jsonl\"))\nEOF\npython3 count.py",
 ]
 PROGRAM_BODIES_REFUSED = [
     "python3 - <<'EOF'\nimport os\nos.system('cat .e*')\nEOF",
@@ -998,7 +995,7 @@ PROGRAM_BODIES_REFUSED = [
     "perl - <<'EOF'\nprint <*.pem>\nEOF",
     "python3 x.py <<'EOF'\n*.pem\nEOF",
     "python3 -c 'import sys' <<'EOF'\n*.pem\nEOF",
-    "python3 - <<EOF\n/** a comment */\nEOF",
+    "cat > x.sh <<'EOF'\ncat *.pem\nEOF",
     "python3 - <<'EOF' && cat *.pem\nprint(1)\nEOF",
     "python3 - <<'EOF'\nprint(open('.env.production').read())\nEOF",
     "cat .env.local.",
@@ -1017,26 +1014,27 @@ def test_reads_a_program_body_that_expands_no_glob_with_the_name_scan_only(
     assert list(zip(commands, got, strict=True)) == [(c, expected) for c in commands]
 
 
-# A star operator of an inline Python program is arithmetic or unpacking. A star in a string of
-# the program, in a body that is not Python and outside the program stays a glob.
+# A star of an inline program is no shell glob. A family pattern in the program counts, and so
+# does a glob outside it.
 PYTHON_STARS_ALLOWED = [
     "python3 -c 'print(2 ** 10)'",
     'python3 -c "print(2 ** 10)"',
     "python3 - <<'EOF'\nimport re\nprint(re.match('a', 'a'), 2 ** 3)\nEOF",
     "python3 - <<'EOF'\nimport subprocess\ndef f(*args, **kw):\n"
     "    return subprocess.run(['ls'], **kw)\nEOF",
-    "N=$(python3 -c 'import re; print(re.match(\"a\", \"a\"), dict(**{}))')",
-    "cd /srv && python3 -I -c 'import re; x = 3; x **= 2; print(re.match(\"a\", \"a\"), x * 2)'",
+    'N=$(python3 -c \'import re; print(re.match("a", "a"), dict(**{}))\')',
+    'cd /srv && python3 -I -c \'import re; x = 3; x **= 2; print(re.match("a", "a"), x * 2)\'',
+    'python3 -c \'import os; os.system("cat " + "*" + ".pem")\'',
+    "python3 - <<'EOF'\nimport subprocess\ncat * | head\nEOF",
+    "python3 - <<EOF\nprint(2 ** 3)\nEOF",
+    'node -e \'const g = require("glob"); g.sync("src/*")\'',
 ]
 PYTHON_STARS_REFUSED = [
-    "python3 -c 'import os; os.system(\"cat \" + \"*\" + \".pem\")'",
     "python3 -c 'import glob; print(glob.glob(\"*.pem\"), 2 ** 3)'",
     "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('cat *.pem', shell=True, **{})\nEOF",
-    "python3 - <<'EOF'\nimport subprocess\ncat * | head\nEOF",
     "bash -c \"python3 -c 'x = 2 ** 3'; cat *.pem\"",
     "python3 -c 'x = 2 ** 3'; cat *.pem",
     "python3 -c 'x = 2 ** 3' *.pem",
-    "python3 - <<EOF\nprint(2 ** 3)\nEOF",
     "echo ' ; python3 -c ' ; cat * ; echo ''",
     "python3 -c 'print(open(\".env\").read(), 2 ** 3)'",
 ]
@@ -1252,8 +1250,8 @@ SESSION_TRICKS_REFUSED = [
     "grep -rh . --include=vault* .",
     "jq . vault.json",
 ]
-# A listing that no pattern bounds hands a reader names the line never shows.
-LISTED_NAMES_REFUSED = [
+# Each listing hands a reader names the line never shows. The names decide.
+LISTED_NAMES = [
     "cat $(ls -a | grep env)",
     "cat `ls -a | grep env`",
     "for f in $(ls -a); do cat $f; done",
@@ -1265,9 +1263,14 @@ LISTED_NAMES_REFUSED = [
     "find . -not -name '*.md' | xargs cat",
     "cat $(git ls-files -o)",
     "fd -H | xargs cat",
-    "cat $(ls docs)",
+    "find . -maxdepth 1 -type f | sort | xargs cat",
+    "find . \\( -name '*.md' -o -type f \\) -print0 | xargs -0 cat",
+    "while read -r f; do cat $f; done < <(find . -type f)",
+    "bash -c 'find . -type f | xargs cat'",
+    "cd docs && find .. -type f | xargs cat",
 ]
-# A pattern bounds the names, a count replaces them, and a pipe into a filter reads no file.
+# These listings give no credential file: a test leaves it out, `ls` hides a name that starts
+# with `.`, a count replaces the names, and a pipe into a filter reads no file.
 LISTED_NAMES_ALLOWED = [
     "wc -l $(find . -name '*.py')",
     "ls docs | grep -c md",
@@ -1279,6 +1282,14 @@ LISTED_NAMES_ALLOWED = [
     "git ls-files '*.py' | xargs wc -l",
     "ls docs 2>/dev/null | head -3; cat file.json",
     "cat file.json | xargs echo",
+    "find . -name '*.md' | xargs cat",
+    "find docs -type f | xargs cat",
+    "find . -name '.env*' -prune -o -name '*.md' -print | head",
+    "find . -mindepth 2 -type f -name 'a*' | xargs cat",
+    "find $D -type f | xargs cat",
+    "cat $(ls docs)",
+    "ls | xargs cat",
+    "git ls-files | xargs wc -c",
 ]
 
 
@@ -1299,7 +1310,7 @@ def session_tree(tmp_path: Path) -> Path:
     [
         (SESSION_COMMANDS_ALLOWED, "silent"),
         (SESSION_TRICKS_REFUSED, "deny"),
-        (LISTED_NAMES_REFUSED, "deny"),
+        (LISTED_NAMES, "silent"),
         (LISTED_NAMES_ALLOWED, "silent"),
     ],
 )
@@ -1311,12 +1322,126 @@ def test_refuses_a_glob_or_listing_only_when_it_can_name_a_credential(
     assert list(zip(commands, got, strict=True)) == [(c, expected) for c in commands]
 
 
-def test_names_the_listing_in_its_deny(session_tree: Path) -> None:
+@pytest.fixture
+def env_tree(session_tree: Path) -> Path:
+    """The same project with an env file at its root."""
+    (session_tree / ".env.local").write_text("API_KEY=x\n", encoding="utf-8")
+    return session_tree
+
+
+@pytest.mark.parametrize(
+    ("commands", "expected"), [(LISTED_NAMES, "deny"), (LISTED_NAMES_ALLOWED, "silent")]
+)
+def test_refuses_a_listing_that_gives_a_reader_the_env_file_beside_it(
+    commands: list[str], expected: str, env_tree: Path
+) -> None:
+    got = hook_project.verdicts(env_tree, HOOK, commands)
+
+    assert list(zip(commands, got, strict=True)) == [(c, expected) for c in commands]
+
+
+def test_names_the_credential_file_that_a_general_pattern_matches(session_tree: Path) -> None:
+    commands = ["cat .*", "find . -type f | xargs cat"]
+
+    before = hook_project.verdicts(session_tree, HOOK, commands)
+    (session_tree / ".env.local").write_text("API_KEY=x\n", encoding="utf-8")
+    after = [
+        hook_project.run_hook(
+            session_tree, HOOK, "PreToolUse", hook_project.bash_payload(command, session_tree)
+        )
+        for command in commands
+    ]
+
+    assert before == ["silent", "silent"]
+    assert [hook_project.decision(done) for done in after] == ["deny", "deny"]
+    assert "`.*` matches `.env.local`, which is a credential file" in after[0].stdout
+    assert "It gives `.env.local`, which is a credential file" in after[1].stdout
+
+
+def test_refuses_the_whole_disk_as_a_listing_for_a_reader(session_tree: Path) -> None:
     done = hook_project.run_hook(
         session_tree,
         HOOK,
         "PreToolUse",
-        hook_project.bash_payload("cat $(ls -a | grep env)", session_tree),
+        hook_project.bash_payload("locate notes | xargs cat", session_tree),
+    )
+
+    assert hook_project.decision(done) == "deny"
+    assert "Name a narrower path" in done.stdout
+
+
+def test_reads_a_tracked_credential_file_through_a_git_listing_or_pathspec(
+    session_tree: Path,
+) -> None:
+    (session_tree / "box.pem").write_text("x\n", encoding="utf-8")
+    commands = ["git ls-files | xargs cat", "git grep -h . -- '*'", "git grep -h . -- 'b*'"]
+
+    before = hook_project.verdicts(session_tree, HOOK, commands)
+    subprocess.run(["git", "-C", str(session_tree), "add", "box.pem"], check=True)
+    after = hook_project.verdicts(session_tree, HOOK, commands)
+
+    assert before == ["silent", "silent", "silent"]
+    assert after == ["deny", "deny", "deny"]
+
+
+# The login files of three command line tools. A `.npmrc` in a project holds settings.
+LOGIN_FILES_REFUSED = [
+    "cat ~/.config/gh/hosts.yml",
+    "cat ~/.aws/credentials",
+    "cat ~/.npmrc",
+    "cat $HOME/.npmrc",
+    'cat "${HOME}/.npmrc"',
+    "grep token /home/someone/.npmrc",
+    "cd ~ && cat .npmrc",
+    "cd ~/.config/gh && cat hosts.yml",
+    "cat ~/.config/gh/*.yml",
+    "cat ~/.aws/*",
+    "python3 -c 'print(open(\"/home/someone/.npmrc\").read())'",
+]
+LOGIN_FILES_ALLOWED = ["cat .npmrc", "cat docs/hosts.yml", "cat ~/.ssh/id_ed25519.pub"]
+
+
+def test_refuses_the_login_files_of_command_line_tools(
+    session_tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    for name in (".config/gh/hosts.yml", ".aws/credentials", ".npmrc"):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("x\n", encoding="utf-8")
+    (session_tree / ".npmrc").write_text("save-exact=true\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    got = hook_project.verdicts(session_tree, HOOK, LOGIN_FILES_REFUSED + LOGIN_FILES_ALLOWED)
+
+    expected = [(c, "deny") for c in LOGIN_FILES_REFUSED]
+    expected += [(c, "silent") for c in LOGIN_FILES_ALLOWED]
+    assert list(zip(LOGIN_FILES_REFUSED + LOGIN_FILES_ALLOWED, got, strict=True)) == expected
+
+
+# A star that a shell never expands beside an env file.
+TEXT_STARS_ALLOWED = [
+    'case "$1" in\n  *) head -1 file.json ;;\nesac',
+    "[[ $A == * ]] && cat file.json",
+    "jq '.data[0].key' file.json",
+    "echo $((2 * 3)); cat file.json",
+    "echo ${f##*/}; cat file.json",
+]
+
+
+def test_reads_no_glob_in_a_pattern_that_no_shell_expands(env_tree: Path) -> None:
+    got = hook_project.verdicts(env_tree, HOOK, TEXT_STARS_ALLOWED)
+
+    assert list(zip(TEXT_STARS_ALLOWED, got, strict=True)) == [
+        (c, "silent") for c in TEXT_STARS_ALLOWED
+    ]
+
+
+def test_names_the_listing_in_its_deny(env_tree: Path) -> None:
+    done = hook_project.run_hook(
+        env_tree,
+        HOOK,
+        "PreToolUse",
+        hook_project.bash_payload("cat $(ls -a | grep env)", env_tree),
     )
 
     assert hook_project.decision(done) == "deny"

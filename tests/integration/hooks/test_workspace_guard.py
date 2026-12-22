@@ -1,7 +1,5 @@
-"""workspace-guard allows only simple git command shapes inside its own project.
-
-The cases are the ones the hook passed in its earlier home, so the move keeps its behavior.
-"""
+"""workspace-guard passes each git read, and a git change only in the plain form in a checkout of
+the session. No command of a case runs."""
 
 import json
 import subprocess
@@ -63,7 +61,8 @@ READER_STEPS = [
     "git log --oneline | grep fix | wc -l",
     "git commit -F - <<'EOF'\nfix: it's quoted\nEOF",
 ]
-WRITING_READERS = [
+# Each one only reads, whatever shell form it has.
+READS_IN_ANY_FORM = [
     "echo $HOME; git log",
     "echo ${X}; git log",
     "echo $?$X; git log",
@@ -81,6 +80,266 @@ WRITING_READERS = [
     "grep x f | sed 's/a/b/'; git log",
     "echo x & git log",
     "echo x || git log",
+    "env git status",
+    "env -C /tmp git status",
+    "env -u GIT_PAGER git log",
+    "xargs git log",
+    "nice git log",
+    "nice -n 5 git log",
+    "timeout 5 git log",
+    "sudo git status",
+    "doas git status",
+    "nohup git log",
+    "command git log",
+    "exec git log",
+    "builtin git log",
+    "eval git log",
+    "bash -c 'git log'",
+    "time git log",
+    "stdbuf -o0 git log",
+    "setsid git log",
+    "watch 'git log'",
+    "if git diff --quiet; then echo x; fi",
+    "if true; then git log; fi",
+    "{ git log; }",
+    "for b in a; do git log; done",
+    "while git log; do :; done",
+    "until git log; do :; done",
+    "! git diff --quiet",
+    "[[ -n x ]] && git log",
+    "f() { git log; }; f",
+    "case x in x) git log;; esac",
+    "(git status)",
+    "(cd sub && git status)",
+    "coproc git log",
+    "echo $(git rev-parse HEAD)",
+    "echo `git rev-parse HEAD`",
+    'echo "$(git log)"',
+    "sha=$(git rev-parse HEAD)",
+    "x=$(echo gi''t)",
+    "git log $(echo --all)",
+    "git log `echo --all`",
+    'git log "$REF"',
+    "git log ${REF}",
+    "git log $'--all'",
+    "cat <(git log)",
+    "git diff <(echo x)",
+    "git log ~user/x",
+    "GIT_AUTHOR_NAME=$USER git log",
+    "git log > out.txt",
+    "git log >> out.txt",
+    "git log 2> err.txt",
+    "git log &> out.txt",
+    "git log >| out.txt",
+    "git log >&out.txt",
+    "git fetch &",
+    "git status || true",
+    "git log |& head",
+    "git status && npm test",
+    "export X=1; git log",
+    "X=1; git log",
+    "git log | head > x",
+    "git log | tee x",
+    "git log | sh",
+    "git log | xargs rm",
+    "git log | sed 's/a/b/'",
+    "git log | sed -n 'w x'",
+    "git log | sed -n -e '1p'",
+    "git log | awk '{system(\"x\")}'",
+    "git log | awk '{print > \"x\"}'",
+    "git log | awk '{print | \"sh\"}'",
+    "git log | awk -f prog.awk",
+    "git log | rg --pre sh x",
+    "git log | sort -o out.txt",
+    "git log | sort --output=out.txt",
+    "git log | sort --compress-program=sh",
+    "git log | uniq - out.txt",
+    "git log | less -o log.txt",
+    "git log | /usr/bin/head",
+    "cd $D && git log",
+    'cd "$D" && git log',
+    "cd && git log",
+    "cd - && git log",
+    "cd ~user/x && git log",
+    "cd -P sub && git log",
+    "cd sub other && git log",
+    "pushd sub && git log",
+    "cd sub | true; git log",
+    "GIT_DIR=/tmp/x git status",
+    "LANG=C git stash list",
+    "echo `git -C /tmp log`",
+    "git --git-dir=/tmp/x status",
+    "git --work-tree=/tmp status",
+    "git --namespace=x log",
+    "echo $GIT_CONFIG_COUNT",
+]
+MORE_READS = [
+    "for f in a b; do git hash-object $f; done",
+    "bash -c 'git archive HEAD docs | tar x -C /tmp/x'",
+    "git log -1 --format=%H | cut -c1-8",
+    "git diff HEAD~1 > /tmp/x.patch",
+    "W=/srv/a; git -C $W log -1",
+    "git ls-files | xargs wc -c",
+    "git ls-files | xargs git log -1 --",
+    "cd /tmp && git status",
+    "git -C /srv/a status",
+    "git branch",
+    "git branch --show-current",
+    "git branch -avv --sort=-committerdate",
+    "git branch --list 'x*' --format '%(refname)'",
+    "git branch -r --contains HEAD",
+    "for b in $(git branch --format='%(refname:short)'); do git log -1 $b; done",
+    "git tag --points-at HEAD",
+    "git worktree list | wc -l",
+    "git stash show -p",
+    "git submodule status",
+    "git submodule --quiet status",
+    "git notes --ref=x list",
+    "uv run bash -c 'git log -1'",
+    "uv run bash script.sh git",
+    "pnpm exec sh -c 'echo \"git stash\"'",
+    "npm run git status",
+    "git symbolic-ref --short HEAD",
+    "HOME=/tmp npm test; git log",
+    "PY=/usr/bin/python3; $PY push.py && git status",
+    '"$HOME/bin/tool" add x',
+    "files=(a b); echo ${files[@]}; git status",
+    "case $x in *) git log ;; esac",
+    "case $x in a|b) echo ;; *) git log ;; esac; git status",
+    "[[ $a == g* && $b ]] && git log",
+    "((i++)); git log",
+    "for ((i=0; i<3; i++)); do git log -1; done",
+    "[[ $a =~ ^(x|y)$ ]] && git log",
+    "python3 - <<'EOF'\nprint(\"it's\")\nEOF\ngit status",
+    "git log | while read x; do echo $x; done",
+    "{ git log; git status; } > out.txt",
+    "find . -name '*.md' -exec git log -1 {} +",
+    "command -v git && git --version",
+    'echo "git stash" && grep -rn "git add -A" docs',
+    "ssh host git pull",
+    'cat > a.toml <<\'EOF\'\ndeny = ["Bash(touch mark*)", "git stash"]\nEOF',
+    "cat <<EOF\nnever run git stash, $USER\nEOF",
+]
+# A change in the plain form, beside steps that are not git.
+PLAIN_CHANGES = [
+    "git apply < x.patch",
+    "pnpm lint && git add a.ts",
+    "git commit -m x 2>&1 | tail -3",
+    "git commit -m x || true",
+    "npm test > out.txt; git commit -m x a.txt",
+    'git commit -m "$(date)"',
+    'git commit -am "fix: $NAME"',
+    'git commit --message="$NAME"',
+    "git commit -m \"$(cat <<'EOF'\nfix: don't stop\nEOF\n)\"",
+    'git tag -a v1 -m "$(git log -1 --format=%s)"',
+    "cd sub || exit 1; git commit -m x",
+    "cd sub || { echo no; exit 1; }; git commit -m x",
+    "f() { exit 1; }; git commit -m x",
+    "timeout 5 git commit -m x",
+    "timeout -k 5 --signal=INT 60s git push origin main",
+    "LANG=C nice -n 5 nohup git commit -m x a.txt",
+    "command git commit -m x",
+    "/usr/bin/time -p git commit -m x",
+    "cd sub && time git commit -m x",
+]
+# A change that a loop, a runner, a substitution or a computed folder hides.
+HIDDEN_CHANGES = [
+    "for f in a b; do git hash-object -w $f; done",
+    "bash -c 'git archive -o x.tar HEAD'",
+    "git ls-files | xargs git add",
+    "git log -1; git stash",
+    "bash -c 'git stash'",
+    "bash -euo pipefail -c 'git commit -m x'",
+    "echo $(git stash)",
+    'git commit -m "$(git stash)"',
+    "cat <<EOF\n$(git stash)\nEOF",
+    'git log "${X:-$(git stash)}"',
+    "for f in a b; do git add $f; done",
+    "while read f; do git add a.txt; done < list",
+    "if true; then git commit -m x; fi",
+    "(git commit -m x)",
+    "{ git commit -m x; }",
+    "f() { git commit -m x; }; f",
+    "case x in x) git commit -m x ;; esac",
+    "eval git commit -m x",
+    "trap 'git commit -m x' EXIT",
+    "env A=1 git commit -m x",
+    "find . -name a.txt -exec git add {} \\;",
+    "parallel git add ::: a b",
+    "npx -- git commit -m x",
+    "npx /usr/bin/git commit -m x",
+    'npx "git" commit -m x',
+    "uv run bash -c 'git stash'",
+    "uv run --with x sh -ec 'git commit -m x'",
+    "pnpm exec bash -c 'cd sub && git commit -m x'",
+    "busybox sh -c 'git stash'",
+    "uv run bash <<'EOF'\ngit stash\nEOF",
+    "bash -s x <<'EOF'\ngit stash\nEOF",
+    "echo 'git stash' | bash -s -- x",
+    "timeout $T git commit -m x",
+    "timeout 5 xargs git add",
+    "for f in a b; do timeout 5 git add a.txt; done",
+    "timeout 5 git stash",
+    "nohup git add -A",
+    "timeout 5 git -C $D commit -m x",
+    "git stash -m list",
+    "git stash -m show",
+    "git stash -u -m list",
+    "cd $D && git commit -m x",
+    "{ exit 1; } | cat; git -C $D commit -m x",
+    "true || git add $F; git commit -m x",
+    "git add *.ts",
+    "cd - && git commit -m x",
+    "if true; then cd sub; fi; git commit -m x",
+    "git -C $D commit -m x",
+    "git add $F",
+    "git ls-files | xargs git branch",
+    "git $X",
+    "git -c $X log",
+    'G="git stash"; $G',
+    "G=git; $G status",
+    'cmd=(git stash); "${cmd[@]}"',
+    "${GIT:-git} stash",
+    "((x<<2))\ngit stash\n2",
+    'echo "$((git stash); ls)"',
+    "export GIT_PAGER=sh; git log",
+    "env GIT_PAGER=sh git log",
+    "GIT_PAGER=sh bash -c 'git log'",
+    "GIT_INDEX_FILE=/tmp/i git commit -m x",
+    "git --git-dir=/tmp/x commit -m x",
+    "git --bare commit -m x",
+    "git diff-tree --ext-diff HEAD",
+    "git restore :/",
+]
+# A deleted repository asks, in each form.
+REPOSITORY_DELETES = [
+    "gh repo delete o/r",
+    "gh repo delete o/r --yes",
+    "cd /srv && gh repo delete o/r",
+    "for r in a b; do gh repo delete o/$r --yes; done",
+    "echo o/r | xargs gh repo delete",
+    "bash -c 'gh repo delete o/r'",
+    "echo $(gh repo delete o/r)",
+    "GH=gh; $GH repo delete o/r",
+    "npx gh repo delete o/r",
+    "uv run bash -c 'gh repo delete o/r'",
+    "timeout 5 gh repo delete o/r",
+]
+FREE_ACTIONS = [
+    "git clean -fd",
+    "git clean -fdx sub",
+    "git push -f",
+    "git push --force origin main",
+    "git push origin :old",
+    "git push origin --delete v1",
+    "gh release delete v1",
+    "gh pr merge 3",
+    "gh api -X DELETE repos/o/r/releases/1",
+    "gh repo view o/r",
+    'gh pr create --title "gh repo delete asks"',
+    "npm unpublish x@1.0.0",
+    "terraform destroy",
+    "docker volume rm x",
 ]
 NO_GIT = [
     "npm test",
@@ -101,65 +360,19 @@ NO_GIT = [
     "echo $(gh repo view git@github.com:o/r.git --json name)",
 ]
 RUNNERS = [
-    "env git status",
-    "env -C /tmp git status",
-    "env -u GIT_PAGER git log",
-    "xargs git log",
     "echo log | xargs git",
-    "nice git log",
-    "nice -n 5 git log",
-    "timeout 5 git log",
-    "sudo git status",
-    "doas git status",
-    "nohup git log",
-    "command git log",
-    "exec git log",
-    "builtin git log",
-    "eval git log",
     "eval 'git stash'",
-    "bash -c 'git log'",
     "sh -c 'git stash'",
     "LANG=C bash -c 'git stash'",
     "zsh -c 'git stash'",
     "echo 'git stash' | sh",
     "bash <<'EOF'\ngit stash\nEOF",
     "sh <<EOF\ngit stash\nEOF",
-    "time git log",
-    "stdbuf -o0 git log",
-    "setsid git log",
-    "watch 'git log'",
-]
-COMPOUNDS = [
-    "if git diff --quiet; then echo x; fi",
-    "if true; then git log; fi",
-    "{ git log; }",
-    "for b in a; do git log; done",
-    "while git log; do :; done",
-    "until git log; do :; done",
-    "! git diff --quiet",
-    "[[ -n x ]] && git log",
-    "f() { git log; }; f",
-    "case x in x) git log;; esac",
-    "(git status)",
-    "(cd sub && git status)",
-    "coproc git log",
 ]
 COMPUTED = [
     "$(echo git) status",
-    "echo $(git rev-parse HEAD)",
-    "echo `git rev-parse HEAD`",
-    'echo "$(git log)"',
-    "sha=$(git rev-parse HEAD)",
-    "x=$(echo gi''t)",
     "x=$(/usr/bin/git${IFS}stash)",
     "for n in 1 2; do echo $(gh pr view $n; git stash); done",
-    "git log $(echo --all)",
-    "git log `echo --all`",
-    'git log "$REF"',
-    "git log ${REF}",
-    "git log $'--all'",
-    "cat <(git log)",
-    "git diff <(echo x)",
     "$g stash",
     "timeout 5 $g stash",
     "bash -c '$g stash'",
@@ -168,64 +381,17 @@ COMPUTED = [
     "[g]it stash",
     "{git,x} stash",
     "git add *.ts",
-    "git log ~user/x",
-    "GIT_AUTHOR_NAME=$USER git log",
     "git commit -F - <<EOF\n$(id)\nEOF",
     "git commit -F - <<EOF\n`id`\nEOF",
     'git log "unclosed',
 ]
 REDIRECTS = [
-    "git log > out.txt",
-    "git log >> out.txt",
-    "git log 2> err.txt",
-    "git log &> out.txt",
-    "git log >| out.txt",
-    "git log >&out.txt",
-    "git apply < x.patch",
-    "git fetch &",
-    "git status || true",
-    "git log |& head",
-    "git status && npm test",
-    "export X=1; git log",
-    "X=1; git log",
     "true # x\ngit stash",
-    "git log | head > x",
-]
-PIPES = [
-    "git log | tee x",
-    "git log | sh",
-    "git log | xargs rm",
-    "git log | sed 's/a/b/'",
-    "git log | sed -n 'w x'",
-    "git log | sed -n -e '1p'",
-    "git log | awk '{system(\"x\")}'",
-    "git log | awk '{print > \"x\"}'",
-    "git log | awk '{print | \"sh\"}'",
-    "git log | awk -f prog.awk",
-    "git log | rg --pre sh x",
-    "git log | sort -o out.txt",
-    "git log | sort --output=out.txt",
-    "git log | sort --compress-program=sh",
-    "git log | uniq - out.txt",
-    "git log | less -o log.txt",
-    "git log | /usr/bin/head",
-]
-CD_SHAPES = [
-    "cd $D && git log",
-    'cd "$D" && git log',
-    "cd && git log",
-    "cd - && git log",
-    "cd ~user/x && git log",
-    "cd -P sub && git log",
-    "cd sub other && git log",
-    "pushd sub && git log",
-    "cd sub | true; git log",
 ]
 VARIABLES = [
     "LESSOPEN='|sh x' git log",
     "HOME=/tmp git status",
     "XDG_CONFIG_HOME=/tmp git log",
-    "GIT_DIR=/tmp/x git status",
     "GIT_PAGER=sh git log",
     "GIT_PAGER=sh g''it log",
     "GIT_PAGER=sh g\\it log",
@@ -236,7 +402,6 @@ VARIABLES = [
 ]
 SHARED_STATE = [
     "git stash",
-    "LANG=C git stash list",
     "git add -A",
     "git add .",
     "git update-ref refs/heads/main HEAD",
@@ -252,7 +417,6 @@ BYPASSES = [
     "{ git stash; }",
     "$(echo git) stash",
     "echo `git stash`",
-    "echo `git -C /tmp log`",
 ]
 CONFIG_ALLOWED = [
     "git -c user.name=x log",
@@ -285,14 +449,10 @@ CONFIG_REFUSED = [
     "git --config-env=core.hooksPath=HOME commit -m x",
     "git --config-env core.hooksPath=HOME status",
     "git --exec-path=/tmp status",
-    "git --git-dir=/tmp/x status",
-    "git --work-tree=/tmp status",
-    "git --namespace=x log",
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp git commit -m x",
     'G"IT_CONFIG_COUNT"=1 git status',
     "GIT\\_CONFIG_COUNT=1 git status",
     "declare -x GIT_CONFIG_GLOBAL=/tmp/x",
-    "echo $GIT_CONFIG_COUNT",
 ]
 PROGRAM_FLAGS = [
     "git fetch --upload-pack='sh x' origin",
@@ -385,6 +545,14 @@ REF_MOVES = [
     "git pull . a:main",
     "git push ./ a:main",
     "git remote add self .",
+    "R=main:main; git fetch . $R",
+    "R='. a:main'; git fetch $R",
+    "for r in a a:main; do git fetch origin $r; done",
+    "echo origin main:main | xargs git fetch",
+    "echo main:main | xargs git fetch origin",
+    "git fetch origin $R",
+    "git fetch origin $(cat refs.txt)",
+    'git fetch origin "refs/heads/a:$D"',
     "git reflog expire --all",
     "git reflog delete HEAD@{1}",
 ]
@@ -392,6 +560,12 @@ REF_MOVES_ALLOWED = [
     "git fetch origin main:refs/remotes/origin/main",
     "git fetch --depth 1 git@github.com:o/r.git main",
     "git fetch -j 2 origin main",
+    "B=main; git fetch origin $B",
+    'for b in a b; do git fetch origin "$b"; done',
+    "for r in git@github.com:o/a git@github.com:o/b; do git fetch $r; done",
+    'git fetch "$REMOTE" --prune',
+    "git fetch --depth=$N origin main",
+    'git fetch origin "+refs/heads/$B:refs/remotes/origin/$B"',
     "git reflog",
     "git reflog show -5",
     "git remote add mirror ../elsewhere",
@@ -410,18 +584,20 @@ PROGRAM_FLAGS_ALLOWED = [
 CASES = {
     "SIMPLE_SHAPES": (SIMPLE_SHAPES, "silent"),
     "READER_STEPS": (READER_STEPS, "silent"),
-    "WRITING_READERS": (WRITING_READERS, "deny"),
     "NO_GIT": (NO_GIT, "silent"),
     "RUNNERS": (RUNNERS, "deny"),
-    "COMPOUNDS": (COMPOUNDS, "deny"),
     "COMPUTED": (COMPUTED, "deny"),
     "REDIRECTS": (REDIRECTS, "deny"),
-    "PIPES": (PIPES, "deny"),
-    "CD_SHAPES": (CD_SHAPES, "deny"),
     "VARIABLES": (VARIABLES, "deny"),
     "SHARED_STATE": (SHARED_STATE, "deny"),
 }
 MORE_CASES = {
+    "READS_IN_ANY_FORM": (READS_IN_ANY_FORM, "silent"),
+    "MORE_READS": (MORE_READS, "silent"),
+    "PLAIN_CHANGES": (PLAIN_CHANGES, "silent"),
+    "HIDDEN_CHANGES": (HIDDEN_CHANGES, "deny"),
+    "REPOSITORY_DELETES": (REPOSITORY_DELETES, "ask"),
+    "FREE_ACTIONS": (FREE_ACTIONS, "silent"),
     "SHARED_STATE_ALLOWED": (SHARED_STATE_ALLOWED, "silent"),
     "BYPASSES": (BYPASSES, "deny"),
     "CONFIG_ALLOWED": (CONFIG_ALLOWED, "silent"),
@@ -468,6 +644,15 @@ def test_answers_each_command_shape_of_the_group(name: str, project: Path) -> No
 @pytest.mark.parametrize("name", list(MORE_CASES))
 def test_answers_each_state_and_config_case_of_the_group(name: str, project: Path) -> None:
     check(project, MORE_CASES, name)
+
+
+@pytest.mark.parametrize(
+    "script", ["deny-foreign-branch-moves.sh", "worktree-path-guard.py", "deny-env-reads.py"]
+)
+def test_the_other_guards_leave_each_free_action_alone(script: str, project: Path) -> None:
+    got = hook_project.verdicts(project, script, FREE_ACTIONS)
+
+    assert got == ["silent"] * len(FREE_ACTIONS)
 
 
 NESTED_WORK = [
@@ -519,24 +704,26 @@ def test_trusts_a_listed_nested_repository_from_the_main_checkout_and_a_worktree
 def test_refuses_git_in_a_nested_repository_that_the_config_does_not_list(
     project: Path,
 ) -> None:
-    got = hook_project.verdicts(project, HOOK, NESTED_WORK)
+    changes = [c for c in NESTED_WORK if " status" not in c and " log " not in c]
 
-    assert got == ["deny"] * len(NESTED_WORK)
+    got = hook_project.verdicts(project, HOOK, changes)
+
+    assert (len(changes), got) == (3, ["deny"] * 3)
 
 
 def test_checks_the_effective_directory_of_each_git_step(project: Path, outside: Path) -> None:
     refused = [
-        f"cd {outside} && git log",
-        f"cd {outside}; git status",
-        f"git -C {outside} status",
-        f"git -C{outside} log",
-        "cd /nonexistent; git log",
-        f"cd {outside} && cd {project}; git log",
-        "git -C nested status",
-        "cd nested && git status",
-        "git -C missing status",
+        f"cd {outside} && git commit -m x",
+        f"cd {outside}; git commit -m x",
+        f"git -C {outside} commit -m x",
+        f"git -C{outside} commit -m x",
+        "cd /nonexistent; git commit -m x",
+        f"cd {outside} && cd {project}; git commit -m x",
+        "git -C nested commit -m x",
+        "cd nested && git commit -m x",
+        "git -C missing commit -m x",
     ]
-    allowed = [f"cd {project} && git status"]
+    allowed = [f"cd {project} && git commit -m x"]
 
     got = hook_project.verdicts(project, HOOK, refused + allowed)
 
@@ -550,11 +737,11 @@ def test_refuses_a_payload_directory_outside_the_project_of_the_hook(
         return hook_project.verdicts(project, HOOK, [command], cwd)[0]
 
     got = [
-        at("git status", outside),
-        at(f"cd {project} && git status", outside),
-        at("git status", tmp_path),
+        at("git commit -m x", outside),
+        at(f"cd {project} && git commit -m x", outside),
+        at("git commit -m x", tmp_path),
         at("ls", outside),
-        at("git status", project / "sub"),
+        at("git commit -m x", project / "sub"),
     ]
 
     assert got == ["deny", "deny", "deny", "silent", "silent"]
@@ -720,9 +907,10 @@ def test_lets_a_session_in_a_worktree_run_git_in_a_sibling_worktree(
         hook_project.verdicts(own, HOOK, [f"git -C {peer} log -1"], own)[0],
         hook_project.verdicts(own, HOOK, ["git status"], project)[0],
         hook_project.verdicts(own, HOOK, ["git status"], outside)[0],
+        hook_project.verdicts(own, HOOK, ["git commit -m x"], outside)[0],
     ]
 
-    assert got == ["silent", "silent", "silent", "deny"]
+    assert got == ["silent", "silent", "silent", "silent", "deny"]
 
 
 def test_lets_a_session_read_history_tags_and_remote_refs_in_a_peer_worktree(
@@ -763,8 +951,8 @@ def test_lets_git_run_in_a_repository_that_the_config_lists(tmp_path: Path, outs
         hook_project.verdicts(root, HOOK, ["git status"], outside)[0],
         hook_project.verdicts(root, HOOK, [f"git -C {outside} log -1"], root)[0],
         hook_project.verdicts(root, HOOK, [f"cd {outside} && git status"], root)[0],
-        hook_project.verdicts(root, HOOK, ["git status"], other)[0],
-        hook_project.verdicts(root, HOOK, [f"git -C {other} status"], root)[0],
+        hook_project.verdicts(root, HOOK, ["git commit -m x"], other)[0],
+        hook_project.verdicts(root, HOOK, [f"git -C {other} commit -m x"], root)[0],
     ]
 
     assert got == ["silent", "silent", "silent", "deny", "deny"]
@@ -878,8 +1066,8 @@ def test_trusts_each_sibling_repository_by_default(
             f"cd {sibling} && git commit -m x a.txt",
             "git -C ../group/sibling commit -m x a.txt",
             f"git -C {vendored} commit -m x a.txt",
-            "git -C ~ status",
-            "git -C ~user/x status",
+            "git -C ~ commit -m x",
+            "git -C ~user/x commit -m x",
         ],
     )
 
@@ -903,10 +1091,10 @@ def test_reads_a_new_worktree_folder_of_a_listed_repository_as_that_repository(
         f"cd {client} && git -C {new} log -1",
     ]
     refused = [
-        f"git -C {unlisted}/{new} status",
-        f"git -C {client}/scratch/fix-a status",
-        f"git -C {client}/{new}/sub status",
-        f"git -C {client}/sub/{new} status",
+        f"git -C {unlisted}/{new} commit -m x",
+        f"git -C {client}/scratch/fix-a commit -m x",
+        f"git -C {client}/{new}/sub commit -m x",
+        f"git -C {client}/sub/{new} commit -m x",
         f"git -C {client}/{new} config core.hooksPath x",
     ]
 
@@ -929,7 +1117,7 @@ def test_still_takes_a_home_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         [
             "cd ~/repos/other && git commit -m x a.txt",
             f"git -C {other} log -1",
-            "git -C ~/elsewhere status",
+            "git -C ~/elsewhere commit -m x",
         ],
     )
 

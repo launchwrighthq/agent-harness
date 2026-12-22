@@ -6,7 +6,7 @@
 
 [[hook]]
 id = "workspace-guard"
-summary = "Refuse git mutations of another session's checkout, stash, whole-tree staging and ref-only moves"
+summary = "Refuse a git change that harms another session or loses work, and ask before gh repo delete"
 events = ["PreToolUse"]
 matcher = "Bash"
 script = "hooks/workspace-guard.py"
@@ -72,8 +72,7 @@ contains = "runs a program"
 [[hook.fixture]]
 tool = "Bash"
 command = "cd /tmp && git status"
-expect = "deny"
-contains = "outside this checkout"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -90,14 +89,13 @@ contains = "LD_PRELOAD"
 [[hook.fixture]]
 tool = "Bash"
 command = "FOO=1 bash -c 'git log'"
-expect = "deny"
-contains = "FOO"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
 command = "LANG=C timeout 5 bash -c 'git stash'"
 expect = "deny"
-contains = "runner"
+contains = "stash"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -107,14 +105,12 @@ expect = "silent"
 [[hook.fixture]]
 tool = "Bash"
 command = "cd \"$D\" && git status"
-expect = "deny"
-contains = "one literal path"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
 command = "true || cd /tmp; git status"
-expect = "deny"
-contains = "`||`"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -154,8 +150,7 @@ contains = "GIT_SSH_COMMAND"
 [[hook.fixture]]
 tool = "Bash"
 command = "env -u GIT_PAGER git log"
-expect = "deny"
-contains = "runner"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -172,8 +167,7 @@ contains = "--exec-path"
 [[hook.fixture]]
 tool = "Bash"
 command = "git -C /tmp status"
-expect = "deny"
-contains = "outside this checkout"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -185,7 +179,7 @@ contains = "gitConfigAllow"
 tool = "Bash"
 command = "npm test # x\ngit stash"
 expect = "deny"
-contains = "`npm test`"
+contains = "stash"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -196,14 +190,13 @@ contains = "cannot parse"
 [[hook.fixture]]
 tool = "Bash"
 command = "if git diff --quiet; then echo x; fi"
-expect = "deny"
-contains = "shell keyword"
+expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
 command = "echo `git stash`"
 expect = "deny"
-contains = "involves git"
+contains = "stash"
 
 [[hook.fixture]]
 tool = "Bash"
@@ -253,10 +246,118 @@ expect = "silent"
 
 [[hook.fixture]]
 tool = "Bash"
-command = "git status"
+command = "git commit -m x"
 expect = "deny"
 contains = "outside this project"
 decoy = true
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cd /tmp && git commit -m x"
+expect = "deny"
+contains = "outside this checkout"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cd \"$D\" && git commit -m x"
+expect = "deny"
+contains = "in which folder"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "git log -1 --format=%H | cut -c1-8"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "git diff HEAD~1 > /tmp/lw-selftest.patch"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "W=/srv/a; git -C $W log -1"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "git ls-files | xargs wc -c"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "git log -1; git stash"
+expect = "deny"
+contains = "stash"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "git ls-files | xargs git add"
+expect = "deny"
+contains = "a Bash call of its own"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "bash -c 'git stash'"
+expect = "deny"
+contains = "stash"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "echo $(git stash)"
+expect = "deny"
+contains = "stash"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "uv run bash -c 'git stash'"
+expect = "deny"
+contains = "stash"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "git stash -m list"
+expect = "deny"
+contains = "stash"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "echo origin main:main | xargs git fetch"
+expect = "deny"
+contains = "workspace-guard cannot tell which ref"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cd /tmp && timeout 5 git commit -m x"
+expect = "deny"
+contains = "outside this checkout"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "gh release delete v1"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "gh pr merge 3"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "gh repo delete o/r"
+expect = "ask"
+contains = "issues, releases and settings"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cd /srv && gh repo delete o/r"
+expect = "ask"
+contains = "issues, releases and settings"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "for r in a b; do gh repo delete o/$r; done"
+expect = "ask"
+contains = "issues, releases and settings"
 
 [[hook]]
 id = "deny-foreign-branch-moves"
@@ -808,15 +909,65 @@ contains = "credential file"
 
 [[hook.fixture]]
 tool = "Bash"
-command = "cat $(ls -a | grep env)"
+command = "ls *.pem | xargs cat"
 expect = "deny"
 contains = "credential file"
 
 [[hook.fixture]]
 tool = "Bash"
-command = "ls -a | xargs cat"
+command = "bash -c 'cat .env*'"
 expect = "deny"
 contains = "credential file"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "F='*.pem'; cat $F"
+expect = "deny"
+contains = "credential file"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "timeout 5 find . -name '*.pem' | xargs cat"
+expect = "deny"
+contains = "credential file"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cd /srv && python3 - <<'EOF'\nprint(field.key)\nEOF"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cat ~/.config/gh/hosts.yml"
+expect = "deny"
+contains = "credential file"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cat ~/.npmrc"
+expect = "deny"
+contains = "credential file"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "python3 - <<'EOF'\nimport os\nos.system('cat *.pem')\nEOF"
+expect = "deny"
+contains = "credential file"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cat > rules.json <<'EOF'\n{\"ask\": [\"Bash(touch mark*)\"]}\nEOF"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "cat > count.py <<'EOF'\nimport glob\nprint(glob.glob(\"**/*.jsonl\"))\nEOF"
+expect = "silent"
+
+[[hook.fixture]]
+tool = "Bash"
+command = "find . -name '*.ts' | xargs cat"
+expect = "silent"
 
 [[hook]]
 id = "env-drift"
@@ -834,9 +985,8 @@ script = "hooks/worktree-sweep.py"
 
 [[hook]]
 id = "load-memory"
-summary = "Inject the memory index once per session, keyed on the session id"
-events = ["SessionStart", "PreToolUse"]
-matcher = "*"
+summary = "Inject the memory index at the start of a session, once per session id"
+events = ["SessionStart"]
 script = "hooks/load-memory.sh"
 files = ["hooks/inject-memory.py"]
 
@@ -849,7 +999,7 @@ script = "hooks/prompt-directives.py"
 [[hook.fixture]]
 prompt = "check the parser again -u"
 expect = "context"
-contains = "maximum amount of reasoning"
+contains = "This flag does not raise the effort level"
 
 [[hook.fixture]]
 prompt = "then run /lw-goal-spec docs/specs/x.md"

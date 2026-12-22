@@ -5,23 +5,24 @@
 the reader: every other `.env*`, a session file, the key and certificate family and the
 `secretFiles` of the config are refused to `cat`, `awk`, `sed` and the rest. An env file of
 `harness.plainEnvFiles` that no guarded or secret entry matches is no credential. A command that
-names no secret gets no verdict, because an `allow` would bypass the permission rules. The hook
-prints only the path that matched, never the contents of a file. The words of an env engine
+names no secret gets no verdict, because an `allow` would bypass the permission rules. A glob or a
+file listing is refused for a credential file that it matches on disk. The hook prints only the
+path that matched, never the contents of a file. The words of an env engine
 step that `env_guard.check_line` clears are left out of the checks, and a reveal of a key that
 is not public asks (docs/hooks.md, "The env engine exemption").
 """
 
 from __future__ import annotations
 
-import ast
-import io
+import glob
+import itertools
+import math
 import os
 import re
 import sys
-import tokenize
 import warnings
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -29,7 +30,35 @@ from typing import Any, NamedTuple
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_harness import env_guard, hookio  # noqa: E402
+from agent_harness import env_guard, find_expression, hookio, shell_steps  # noqa: E402
+from agent_harness.file_listing import LIMIT, Disk  # noqa: E402
+from agent_harness.shell_flow import Command, Flow, first, trace  # noqa: E402
+from agent_harness.shell_globs import (  # noqa: E402
+    can_match_credential,
+    expand_braces,
+    names_family,
+    wildcard,
+)
+from agent_harness.shell_place import (  # noqa: E402
+    MOST_VALUES,
+    READS,
+    SPLIT,
+    Place,
+    as_literal,
+    as_words,
+)
+from agent_harness.shell_spans import (  # noqa: E402
+    HEREDOC_OPEN,
+    SimpleCommand,
+    Word,
+    blanked,
+    heredoc_masked,
+    simple_commands,
+    substitutions,
+    without_substitutions,
+    word_spans,
+    words,
+)
 
 HOOK = "bash-read-guard"
 
@@ -158,46 +187,8 @@ MAGIC_PREFIX = re.compile(r"^:(?:\([^)]*\)|[/!^]*:?)")
 # The global options of git that take the next word as their value.
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 
-# The one command whose quoted heredoc body skips the glob scan: `cat` or `tee` reads the body as
-# data, writes at most one file, and a pipe feeds only a filter. Nothing else runs.
-DATA_HEREDOC = re.compile(
-    r"\s*(?:cat(?:\s*>>?\s*[\w./-]+)?|tee(?:\s+-a)?(?:\s+[\w./-]+)?)"
-    r"\s+<<-?\s*(['\"])(\w+)\1"
-    r"(?:\s*>>?\s*[\w./-]+)?"
-    r"(?:\s*\|\s*(?:head|tail|grep|wc|cat)(?:\s+[\w.=-]+|\s+'[^']*')*)*\s*"
-)
-# The words of a program body that can expand a glob: a glob or match function, or a call that
-# starts a program or a shell. A `python3 -` or `node -` body with none of them gets no glob scan.
-PYTHON_GLOB_RUNNERS = re.compile(
-    r"glob|fnmatch|match\(|full_match|system|popen|exec|spawn|subprocess|shell|getoutput|pty"
-    r"|ctypes|import_module|__import__",
-    re.IGNORECASE,
-)
-NODE_GLOB_RUNNERS = re.compile(
-    r"glob|match|exec|spawn|child_process|shell|fork|require\(\s*[^'\"`\s]|import\(",
-    re.IGNORECASE,
-)
-PROGRAM_GLOB_RUNNERS = {
-    "python": PYTHON_GLOB_RUNNERS,
-    "python3": PYTHON_GLOB_RUNNERS,
-    "node": NODE_GLOB_RUNNERS,
-}
-# The interpreters that run a program they read.
-INTERPRETERS = {
-    *("python", "python3", "node", "deno", "bun", "perl", "ruby", "php", "lua", "Rscript"),
-    *("awk", "gawk", "mawk", "nawk"),
-}
 
-# The commands of a command whose glob words the guard lists on disk, and the commands a pipe may
-# feed there. No option of any of them runs a program or writes a file: `rg --pre`, `sort -o`,
-# `uniq IN OUT`, `less` and `file -C` can, so they are not here.
-LISTING_READERS = {
-    *("ls", "wc", "cat", "head", "tail", "grep", "egrep", "fgrep", "stat", "du"),
-    *("md5sum", "sha1sum", "sha256sum", "diff", "cmp", "nl"),
-}
 LISTING_FILTERS = {"head", "tail", "grep", "wc", "cat"}
-# The commands that run no file that they name, so none of them can run a body written before.
-INERT_COMMANDS = LISTING_READERS | {"echo", "printf", "true", "pwd"}
 
 # The shell keywords after which the next word is a command: `while read f; do cat "$f"; done`.
 KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until"}
@@ -223,9 +214,6 @@ FIND_OUTPUTS = {
     *FIND_ACTIONS,
 }
 
-# An action that `find` adds after an expression with no action. At the end, it changes nothing.
-FIND_DEFAULT_ACTIONS = {"-print", "-print0"}
-
 # A command that can turn `dotglob` on: `shopt`, `GLOBIGNORE`, `set -o`, or a file that a shell
 # runs first (`BASH_ENV`, `ENV`, `source`). zsh turns it on with `setopt` and the `GLOB_DOTS`
 # option, which zsh reads in any case and with `_` anywhere, and csh and tcsh with `globdot`. A
@@ -239,19 +227,29 @@ DOTGLOB = re.compile(
 )
 
 # Commands that print file names. A reader that takes their names reads files the line never
-# names, so a listing that no pattern bounds reads as the glob `*`, which can match a key name.
+# names.
 LISTERS = {"ls", "find", "fd", "fdfind", "locate", "plocate"}
 
-# The commands after a pipe that hand each name they read to a command as a file.
-NAME_TAKERS = {"xargs", "parallel", "while"}
+# The options of `fd` that run a command on the names, so the word after one is a command.
+FD_ACTION = re.compile(r"-[A-Za-z0-9]*[xX]|--exec(-batch)?")
 
-# The options of a grep stage that print a count or nothing in place of the lines.
-COUNT_OPTION = re.compile(r"--count|--quiet|--silent|-[A-Za-z]*[cq][A-Za-z]*")
+# The commands after a pipe that hand each name they read to a command as a file.
+NAME_TAKERS = {"xargs", "parallel"}
 
 # A shell whose own options or rc files can match a name that starts with `.` to any glob. Any
 # shell with `-c` runs a command line that the guard reads only as text.
 DOTGLOB_SHELLS = {"zsh", "ksh", "mksh", "fish", "csh", "tcsh"}
 SHELLS = {"sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh", "busybox"}
+
+# The programs that run a command line on another machine or in a container, with its own files.
+REMOTE = {"ssh", "docker", "podman", "kubectl", "lxc", "incus"}
+
+# The names of the stdin of a process, for a shell that takes its script from a path.
+STDIN_PATHS = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+
+# The programs that take a program text as an argument, and the option in front of it.
+INTERPRETER = re.compile(r"python[0-9.]*|node|bun|perl|ruby|php")
+PROGRAM_OPTION = re.compile(r"-[A-Za-z]*[cepEr]|--eval|--print")
 
 
 @dataclass(frozen=True)
@@ -321,7 +319,7 @@ RG_OPTIONS = ScriptOptions(
 )
 # awk and sed are absent: `system()`, a `|` pipe, `getline` from a command and `print >` of
 # awk, and the `e` command, the `e` flag and the `w` file of sed, run a shell or write a file. So
-# the glob scan reads every awk program and every sed script in full.
+# the family scan reads every awk program and every sed script in full.
 SCRIPT_TOOLS = {
     "grep": GREP_OPTIONS,
     "egrep": GREP_OPTIONS,
@@ -350,6 +348,9 @@ GIT_GREP_OPTIONS = ScriptOptions(
 )
 
 # The name filters of grep and rg. Each one drops files from a recursive search.
+EXCLUDERS = {*SCRIPT_TOOLS, "rsync", "tar"}
+EXCLUDE_OPTIONS = {"--exclude", "--exclude-dir"}
+RG_GLOBS = {"-g", "--glob", "--iglob"}
 FILTER_OPTIONS = {"--include", "--exclude", "--exclude-dir", "-g", "--glob", "--iglob"}
 
 # The git subcommands that match their operands against ref names.
@@ -361,19 +362,29 @@ SED_LONG_FLAGS = {
     *("--unbuffered", "--debug", "--sandbox"),
 }
 
+# The in-place option and the short flags of sed.
+SED_FLAG = re.compile(r"--in-place.*|-[nErsuz]*i.*|-[nErsuz]+")
+
 SECRET_BASENAME = re.compile(r"(\.env(\..+)?|.+\.secret\.env|.+\.secret|\.netrc|\.git-credentials)")
+
+# The login files of the AWS and GitHub command lines, and the npm config of a home folder. The
+# `.npmrc` of a project holds settings. `HOME/` is what the name scan leaves of `$HOME/`.
+LOGIN_PATHS = (".aws/credentials", ".config/gh/hosts.yml")
+HOME_NPMRC = re.compile(
+    r"((^|.*/)(~|HOME|root|home/[^/]+|Users/[^/]+))?/\.npmrc",
+)
+# The base names that are a credential only in their folder.
+PLACED_NAMES = {"credentials", "hosts.yml", ".npmrc"}
 
 # A key or certificate name. Script text says `e.key` and `cert.pem` as property access, and a
 # search pattern says `id_rsa`, so a bare word counts only when it is a path (it holds a `/`) or
-# a file in the command's directory.
-KEY_BASENAME = re.compile(r"(.+\.(pem|key|p12|pfx)|id_rsa.*|id_ed25519.*)")
+# a file in the command's directory. `id_rsa.pub` is a public key.
+KEY_BASENAME = re.compile(r"(.+\.(pem|key|p12|pfx)|(?!.*\.pub$)(id_rsa.*|id_ed25519.*))")
 
 # Commands that read a file in another directory than the session's, or find one by name. With
 # one of them, the existence test cannot see the file, so a key name counts by name alone.
 MOVERS = {"cd", "pushd", "popd", "find", "fd", "locate", "xargs"}
 
-# A bracket expression with its POSIX classes (`[[:alpha:]]`, `[[=a=]]`, `[[.a.]]`) kept whole.
-BRACKET = re.compile(r"\[!?\]?(?:\[([:=.]).*?\1\]|[^\]])*\]")
 
 # A provider session token. Matched on the directory: the basename is an ordinary `.json`.
 SESSION_PATH = re.compile(r"(^|/)sessions/[^/]+\.json$")
@@ -397,6 +408,7 @@ WRAPPERS = {
     "ionice",
     "nice",
     "nohup",
+    "parallel",
     "setsid",
     "stdbuf",
     "sudo",
@@ -406,18 +418,39 @@ WRAPPERS = {
     "xargs",
 } | SHELLS
 
+# The programs that run the rest of their words as one command with the same output, each with the
+# letters of its options that take the next word.
+PREFIXES = {
+    "builtin": "",
+    "command": "",
+    "doas": "uC",
+    "env": "uCS",
+    "exec": "a",
+    "ionice": "cnp",
+    "nice": "n",
+    "nohup": "",
+    "setsid": "",
+    "stdbuf": "ioe",
+    "sudo": "ugpCDhrtTU",
+    "time": "fo",
+    "timeout": "ks",
+}
+
 # `LC_ALL=C cat ...` keeps the command position: the assignment is not the command.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 # Punctuation that cannot be part of a path, so a fragment between two of them may be one.
 NOT_PATH = re.compile(r"[^A-Za-z0-9_.@+~/-]+")
 
+# A glob that gives only committed references, such as `.env*.example`.
+EXAMPLE_GLOB = re.compile(r"\.env[\w.*?-]*\.example(?![\w.*?\[-])")
+
 # The shell operators and blanks that end a word. A `$` stays, so the regex `^ *$` keeps `*$`.
 SHELL_SPLIT = re.compile(r"[\s;|&()<>`]+")
 
-# The punctuation of program text that can sit next to a glob word: a comma, a bracket, a brace,
-# a parenthesis and a quote.
-PROGRAM_SPLIT = re.compile(r"[,\[\](){}'\"]+")
+# The punctuation that can sit next to a glob word: that of program text, and the `=` and `:` of
+# `--include=.env*` and `HEAD:.env*`.
+PROGRAM_SPLIT = re.compile(r"[,\[\](){}'\"=:]+")
 
 # A special parameter that expands to a number: `$?`, `$#`, `$!` and `$$`.
 NUMBER_PARAM = re.compile(r"\$[?#!$]")
@@ -429,6 +462,12 @@ TEXT_EXPANSION = re.compile(r"\$[0-9*@-]|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 PARAMETER = re.compile(
     r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[*@#?$!-])(?:\[[^\]]*\])?([^}]*)\}"
 )
+
+# An argument of a function or a script. The line shows its value where it calls the function.
+ARGUMENT = re.compile(r"\$[0-9@*]|\$\{[0-9@*][^}]*\}")
+
+# The default text of `${name:-text}` and `${name:=text}`.
+DEFAULT_TEXT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([^}]*)\}")
 
 # An ANSI-C quoted string, `$'...'`, whose backslash escapes bash decodes.
 ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
@@ -451,8 +490,6 @@ ANSI_C_LETTERS = {
 
 # `$IFS` and `${IFS}` split words as a blank does.
 IFS = re.compile(r"\$\{IFS[^}]*\}|\$IFS(?![A-Za-z0-9_])")
-
-OPERATORS = {";", "|", "&", "(", ")", "{", "}", "<", ">", "\n"}
 
 # The only characters the line that opens an exempt heredoc may hold.
 LINE_CHARS = re.compile(r"[A-Za-z0-9_./ \t<>'-]*")
@@ -477,11 +514,6 @@ GIT_FLAGS = {
 # The name `git tag` takes.
 TAG_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
 
-# The tails a private key name carries: none, or a backup suffix. `.pub` is a public key.
-KEY_TAILS = ["", ".old", ".bak", ".backup", ".orig", ".save", ".1", "~", "_old", "_backup", "-old"]
-
-Token = str | Callable[[str], bool]
-
 
 class Names:
     """The credential names of the project: the config entries and the glob targets."""
@@ -499,181 +531,21 @@ class Names:
         configured = hookio.harness_value(cfg, "envCommand")
         self.env_command = configured if isinstance(configured, str) and configured else "ah env"
         self.env_commands = hookio.env_commands(cfg)
-
-
-def bracket_at(glob: str, i: int) -> tuple[str, int] | None:
-    """The bracket expression at `i` of a glob as a regex source for one character, and its last
-    index, or None when `[` opens none.
-
-    A POSIX class matches any character: the guard does not model the class, so it reads the
-    widest set. So does a class with `*` or `?`, which a brace range inside the brackets
-    (`[{m..o}]`) leaves, and a class with a reversed range such as `[e-a]` of program text
-    (`["instance-agnostic"]`), which `re` cannot read. The widest set still stands for one
-    character, so the word matches no longer name than before.
-    """
-    found = BRACKET.match(glob, i)
-    if not found:
-        return None
-    body = found.group(0)[1:-1]
-    if re.search(r"\[[:=.]|[*?]", body):
-        source = "[^/]"
-    else:
-        inner = re.sub(r"^!", "^", body).replace("\\", "\\\\").replace("]", "\\]")
-        # The Node guard built JavaScript classes: `[]` matches nothing and `[^]` matches any
-        # character. Python's re refuses both, so they get their meaning spelled out.
-        source = {"": "(?!)", "^": r"[\s\S]"}.get(inner, f"[{inner}]")
-        try:
-            re.compile(source)
-        except re.error:
-            source = "[^/]"
-    return source, i + len(found.group(0)) - 1
-
-
-def glob_tokens(glob: str) -> list[Token]:
-    """The tokens of a glob basename: `*`, or a test of one character (a literal, `?` or a
-    class)."""
-    out: list[Token] = []
-    i = 0
-    while i < len(glob):
-        c = glob[i]
-        bracket = bracket_at(glob, i) if c == "[" else None
-        if c == "*":
-            out.append("*")
-        elif c == "?":
-            out.append(lambda x: x != "/")
-        elif bracket:
-            rx = re.compile(bracket[0])
-            out.append(lambda x, rx=rx: rx.fullmatch(x) is not None)  # type: ignore[misc]
-            i = bracket[1]
-        else:
-            out.append(lambda x, c=c: x == c)  # type: ignore[misc]
-        i += 1
-    return out
-
-
-def brace_group(word: str) -> tuple[int, int, list[str]] | None:
-    """The first brace group of `word` that bash expands, with its parts, or None.
-
-    The scan balances the braces and splits on the top-level commas only, so `{.env,{x}}` gives
-    `.env` and `{x}`. A group with `..` (a range such as `{j..l}` or `{+1..3}`) becomes `*`, which
-    the glob check reads. Bash does not brace-expand a parameter expansion, so the scan steps over
-    each `${...}` whole: `${x:-{a,b}}` stays one word.
-    """
-    open_at = next_brace(word, 0)
-    while open_at >= 0:
-        depth = 0
-        start = open_at + 1
-        parts: list[str] = []
-        i = open_at
-        while i < len(word):
-            if word[i] == "{" and i > 0 and word[i - 1] == "$":
-                i = parameter_end(word, i)
-            elif word[i] == "{":
-                depth += 1
-            elif word[i] == "," and depth == 1:
-                parts.append(word[start:i])
-                start = i + 1
-            elif word[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    body = word[open_at + 1 : i]
-                    if parts:
-                        return open_at, i, [*parts, word[start:i]]
-                    if ".." in body:
-                        return open_at, i, ["*"]
-                    break
-            i += 1
-        open_at = next_brace(word, open_at + 1)
-    return None
-
-
-def parameter_end(word: str, open_at: int) -> int:
-    """The index of the `}` that closes the `${` whose brace is at `open_at`, or the last index."""
-    depth = 0
-    for i in range(open_at, len(word)):
-        if word[i] == "{":
-            depth += 1
-        elif word[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return i
-    return len(word) - 1
-
-
-def next_brace(word: str, start: int) -> int:
-    """The index of the first `{` at or after `start` that can open a brace group, or -1."""
-    at = word.find("{", start)
-    while at > 0 and word[at - 1] == "$":
-        at = word.find("{", parameter_end(word, at) + 1)
-    return at
-
-
-def expand_braces(word: str) -> list[str] | None:
-    """Every word that bash makes of `word` by brace expansion. None past 256 words, which the
-    caller refuses."""
-    out = [word]
-    for _ in range(64):
-        changed = False
-        nxt: list[str] = []
-        for w in out:
-            group = brace_group(w)
-            if not group:
-                nxt.append(w)
-                continue
-            changed = True
-            open_at, close, parts = group
-            nxt.extend(w[:open_at] + part + w[close + 1 :] for part in parts)
-        out = nxt
-        if len(out) > 256:
-            return None
-        if not changed:
-            return out
-    return None
-
-
-def can_end_with(tokens: list[Token], suffix: str, longer: bool) -> bool:
-    """True when some name that the tokens match ends with `suffix`.
-
-    With `longer`, the name must also hold at least one character before the suffix. The search
-    walks the tokens and the suffix from the right, and a `*` takes zero or more characters of
-    the suffix.
-    """
-    seen: set[tuple[int, int]] = set()
-
-    def walk(i: int, k: int) -> bool:
-        if (i, k) in seen:
-            return False
-        seen.add((i, k))
-        if k == 0:
-            return not longer or i > 0
-        if i == 0:
-            return False
-        token = tokens[i - 1]
-        if token == "*":
-            return walk(i - 1, k) or walk(i, k - 1)
-        assert callable(token)
-        return token(suffix[k - 1]) and walk(i - 1, k - 1)
-
-    return walk(len(tokens), len(suffix))
-
-
-def glob_matches_key(base: str) -> bool:
-    """True when a glob basename can expand to a key name of `KEY_BASENAME`."""
-    tokens = glob_tokens(base)
-    if any(can_end_with(tokens, ext, True) for ext in (".pem", ".key", ".p12", ".pfx")):
-        return True
-    # A leading `*` can put `id_rsa` in front of any tail, so `*.ts` would match `id_rsa.ts`. Such
-    # a glob counts when it matches a private key name: the bare name or a backup of it.
-    if tokens and tokens[0] == "*":
-        glob = glob_to_regex(base)
-        return any(
-            glob.fullmatch(name + tail) for name in ("id_rsa", "id_ed25519") for tail in KEY_TAILS
+        # Every base name that `is_credential` can accept, for a cheap first test of a folder.
+        self.suspects = re.compile(
+            "|".join(
+                [
+                    *(rx.pattern for _, rx in self.extra),
+                    *(SECRET_BASENAME.pattern, KEY_BASENAME.pattern),
+                    r"credentials|hosts\.yml|\.npmrc|.+\.json",
+                ]
+            ),
+            re.IGNORECASE,
         )
-    # A name that starts with a prefix is a reversed name that ends with the reversed prefix.
-    reversed_tokens = list(reversed(tokens))
-    return any(
-        can_end_with(reversed_tokens, start[::-1], False) for start in ("id_rsa", "id_ed25519")
-    )
+
+    def disk(self) -> Disk:
+        """A fresh view of the disk, with its own entry limit."""
+        return Disk(lambda path: is_credential(path, self, True), self.suspects)
 
 
 def decode_escape(esc: str) -> str:
@@ -792,205 +664,6 @@ def scanned_text(command: str) -> str:
     return line
 
 
-def without_quoted_bodies(text: str) -> str:
-    """`text` with the heredoc body blanked when the whole command is `DATA_HEREDOC`, or when
-    the first line opens the body of a program that expands no glob (`program_body_end`).
-
-    Bash expands nothing in a body with a quoted delimiter, so no glob in it reaches the shell.
-    Only `cat` or `tee` reading the body as data, with at most one written file and a pipe into
-    a filter, blanks it, and only when each command after the body is inert (`inert_tail`).
-    Any other step could run the written file or read the body as file names
-    (`git ... --pathspec-from-file=-`), so every other text stays whole.
-    """
-    lines = text.split("\n")
-    shape = DATA_HEREDOC.fullmatch(lines[0])
-    if shape is None:
-        end = program_body_end(lines)
-        return text if end is None else "\n".join([lines[0], *[""] * (end - 1), *lines[end:]])
-    tabs = "<<-" in lines[0]
-    end = next(
-        (
-            k
-            for k in range(1, len(lines))
-            if (lines[k].lstrip("\t") if tabs else lines[k]) == shape.group(2)
-        ),
-        None,
-    )
-    if end is None or not inert_tail("\n".join(lines[end + 1 :])):
-        return text
-    return "\n".join([lines[0], *[""] * (end - 1), *lines[end:]])
-
-
-def inert_tail(text: str) -> bool:
-    """True when each command of `text` is a bare name of `INERT_COMMANDS`, with no substitution,
-    heredoc, group, loop or other word of `CONTROL_WORDS`. No such step runs a written file."""
-    if re.search(r"\$\(|`|<\(|>\(|<<", text):
-        return False
-    spans = word_spans(text)
-    if any(w.text in CONTROL_WORDS or (w.operator and w.text in "(){}") for w in spans):
-        return False
-    return all(
-        not words or words[0].text in INERT_COMMANDS for words, _, _ in simple_commands(spans)
-    )
-
-
-def program_body_end(lines: list[str]) -> int | None:
-    """The line of the closing delimiter when the first line ends in `python3 - [args] <<'D'` or
-    `node - [args] <<'D'`, and the body holds no word of `PROGRAM_GLOB_RUNNERS`. Else None.
-
-    The program reads its code from the body, and it expands a glob only through a glob or match
-    function or through a shell that it starts. The literal name scan still reads the body, and
-    the lines after the delimiter are commands like any other.
-    """
-    found = program_body(lines)
-    if found is None or PROGRAM_GLOB_RUNNERS[found[0]].search("\n".join(lines[1 : found[1]])):
-        return None
-    return found[1]
-
-
-def program_body(lines: list[str]) -> tuple[str, int] | None:
-    """The program and the line of the closing delimiter when the first line ends in
-    `<program> - [args] <<'D'`, for a program of `PROGRAM_GLOB_RUNNERS`. Else None."""
-    opening = re.search(r"<<\s*(['\"])([A-Za-z_][A-Za-z0-9_]*)\1\s*$", lines[0])
-    if opening is None or lines[0].count("<") != 2:
-        return None
-    head = word_spans(lines[0][: opening.start()])
-    stage = head[max((k + 1 for k, w in enumerate(head) if w.operator), default=0) :]
-    if len(stage) < 2 or stage[1].text != "-" or stage[0].text not in PROGRAM_GLOB_RUNNERS:
-        return None
-    if lines[0][stage[0].start : stage[0].end] != stage[0].text:
-        return None
-    delimiter = opening.group(2)
-    end = next((k for k in range(1, len(lines)) if lines[k] == delimiter), None)
-    return None if end is None else (stage[0].text, end)
-
-
-# The star operators of Python. In a program that parses, none of them is a glob.
-PYTHON_STARS = {"*", "**", "*=", "**="}
-PYTHON = {"python", "python3"}
-# The raw word that holds an inline program whole: one quoted part that bash does not change.
-PLAIN_QUOTED = re.compile(r"'[^']*'|\"[^\"\\$`]*\"", re.DOTALL)
-
-
-def star_spans(body: str) -> list[tuple[int, int]]:
-    """Where each star operator of the Python program `body` stands, as offsets into `body`.
-
-    A star inside a string or a comment is no operator, so a pattern that the program hands to a
-    glob function or to a shell keeps its star. A body that is not Python gives no span.
-    """
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ast.parse(body)
-        tokens = list(tokenize.generate_tokens(io.StringIO(body).readline))
-    except (SyntaxError, ValueError, tokenize.TokenError):
-        return []
-    starts = [0]
-    for line in body.split("\n"):
-        starts.append(starts[-1] + len(line) + 1)
-    return [
-        (starts[t.start[0] - 1] + t.start[1], starts[t.end[0] - 1] + t.end[1])
-        for t in tokens
-        if t.type == tokenize.OP and t.string in PYTHON_STARS
-    ]
-
-
-def python_stars(command: str) -> list[tuple[int, int]]:
-    """Where each star operator of an inline Python program stands in `command`.
-
-    The program is the quoted heredoc body of `python3 - <<'D'` on the first line, or the one
-    quoted word after `python3 -c`. Bash expands nothing in either, and Python reads `2 ** 8`
-    and `f(**options)` as arithmetic and unpacking, so the glob scan must not read them.
-    """
-    out: list[tuple[int, int]] = []
-    lines = command.split("\n")
-    found = program_body(lines)
-    if found is not None and found[0] in PYTHON:
-        offset = len(lines[0]) + 1
-        body = "\n".join(lines[1 : found[1]])
-        out += [(offset + a, offset + b) for a, b in star_spans(body)]
-    for words, _redirects, _joiner in simple_commands(word_spans(command)):
-        while words and ASSIGNMENT.match(words[0].text):
-            words = words[1:]
-        if not words or command[words[0].start : words[0].end] not in PYTHON:
-            continue
-        for option, program in pairwise(words[1:]):
-            raw = command[program.start : program.end]
-            if option.text == "-c" and PLAIN_QUOTED.fullmatch(raw):
-                offset = program.start + 1
-                out += [(offset + a, offset + b) for a, b in star_spans(raw[1:-1])]
-            if not option.text.startswith("-") or option.text == "-c":
-                break
-    return out
-
-
-class Word(NamedTuple):
-    """One word of the command line and where it sits in the raw text."""
-
-    text: str
-    start: int
-    end: int
-    # The raw word holds a `*`, `?` or `[` outside quotes and not escaped, which bash expands.
-    open_glob: bool
-    # A shell operator such as `|` or `;`, not a quoted or escaped `|` or `;`.
-    operator: bool = False
-
-
-def word_spans(text: str) -> list[Word]:
-    """Every word of the command line, quoting honoured, each shell operator its own word."""
-    out: list[Word] = []
-    current = ""
-    quoted = False
-    open_glob = False
-    start: int | None = None
-    quote: str | None = None
-
-    def flush(end: int) -> None:
-        nonlocal current, quoted, open_glob, start
-        if current != "" or quoted:
-            out.append(Word(current, end if start is None else start, end, open_glob))
-        current = ""
-        quoted = False
-        open_glob = False
-        start = None
-
-    i = 0
-    while i < len(text):
-        char = text[i]
-        if quote is None and start is None and char not in OPERATORS and not char.isspace():
-            start = i
-        if quote is not None:
-            if char == quote:
-                quote = None
-            elif quote == '"' and char == "\\" and i + 1 < len(text):
-                i += 1
-                current += text[i]
-            else:
-                current += char
-        elif char in ("'", '"'):
-            quote = char
-            quoted = True
-        elif char == "\\" and i + 1 < len(text):
-            i += 1
-            current += text[i]
-        elif char in OPERATORS:
-            flush(i)
-            out.append(Word(char, i, i + 1, False, True))
-        elif re.match(r"\s", char):
-            flush(i)
-        else:
-            open_glob = open_glob or char in "*?["
-            current += char
-        i += 1
-    flush(len(text))
-    return out
-
-
-def words(text: str) -> list[str]:
-    """Every word of the command line, quoting honoured, each shell operator its own word."""
-    return [word.text for word in word_spans(text)]
-
-
 def script_operands(args: list[Word], options: ScriptOptions) -> list[Word]:
     """The words of `args` that a grep, sed or rg run reads as a script, not as a path.
 
@@ -1047,8 +720,8 @@ def stage_patterns(stage: list[Word]) -> tuple[list[Word], list[str]]:
     and the name patterns that pick the files of a `find`.
 
     A `find` pattern after `-not` or `!` drops names, so it is a pattern, when the expression has
-    no join, no group and no action but a trailing `-print`. Any other `find` pattern picks names
-    that a pipe to `xargs cat` or a `-exec cat` reads, so it stays a pick.
+    no join, no group and no action in front of it. Any other `find` pattern picks names that a
+    pipe to `xargs cat` or a `-exec cat` reads, so it stays a pick.
     """
     while stage and ASSIGNMENT.match(stage[0].text):
         stage = stage[1:]
@@ -1056,11 +729,10 @@ def stage_patterns(stage: list[Word]) -> tuple[list[Word], list[str]]:
         return [], []
     name, args = basename(stage[0].text), stage[1:]
     if name == "find":
-        # A join, a group or an action can turn a dropped name into a read one.
+        # A join, a group or an earlier action can turn a dropped name into a read one.
         texts = [a.text for a in args]
-        if texts and texts[-1] in FIND_DEFAULT_ACTIONS:
-            texts.pop()
-        plain = not any(t in FIND_JOINS or t in FIND_OUTPUTS or t in ("(", ")") for t in texts)
+        joined = any(t in FIND_JOINS or t in ("(", ")") for t in texts)
+        acts = next((i for i, t in enumerate(texts) if t in FIND_OUTPUTS), len(texts))
         patterns: list[Word] = []
         picks: list[str] = []
         for i in range(len(args) - 1):
@@ -1068,7 +740,7 @@ def stage_patterns(stage: list[Word]) -> tuple[list[Word], list[str]]:
                 continue
             negated = i > 0 and args[i - 1].text in FIND_NOT
             twice = i > 1 and args[i - 2].text in FIND_NOT
-            if plain and negated and not twice:
+            if i < acts and not joined and negated and not twice:
                 patterns.append(args[i + 1])
             else:
                 # `-iname` and the other `-i` tests ignore case, and every credential name is
@@ -1080,8 +752,9 @@ def stage_patterns(stage: list[Word]) -> tuple[list[Word], list[str]]:
         verb = git_subcommand(args)
         if verb is not None and args[verb].text in REF_VERBS:
             return ref_patterns(args[verb + 1 :]), []
-        excludes, picks = git_pathspecs(args)
-        return excludes + search_scripts(stage), picks
+        excludes, specs = git_pathspecs(args)
+        forms = [form for spec in specs for form in pathspec_forms(spec.text)]
+        return excludes + search_scripts(stage), forms
     return search_scripts(stage), []
 
 
@@ -1103,7 +776,7 @@ def search_scripts(stage: list[Word]) -> list[Word]:
         return script_operands(args[verb + 1 :], GIT_GREP_OPTIONS)
     if name == "sed":
         found = sed_script_words([a.text for a in args])
-        return [] if found is None else [args[k] for k in found[0]]
+        return [] if found is None else [args[k] for k in found]
     options = SCRIPT_TOOLS.get(name)
     return [] if options is None else script_operands(args, options)
 
@@ -1124,6 +797,32 @@ def ref_patterns(args: list[Word]) -> list[Word]:
     if any(re.match(r"-F|--file", a.text) for a in args):
         return []
     return [a for a in args if not a.text.startswith("-")]
+
+
+def exclusions(stage: list[Word]) -> list[Word]:
+    """The words of one stage that name files its command leaves out: a `find` name after `!`,
+    and the value of an exclude option. They read nothing."""
+    while stage and ASSIGNMENT.match(stage[0].text):
+        stage = stage[1:]
+    if not stage:
+        return []
+    name, args = basename(stage[0].text), stage[1:]
+    if name == "find":
+        return [word for word in stage_patterns(stage)[0] if not word.open_glob]
+    if name not in EXCLUDERS:
+        return []
+    found: list[Word] = []
+    for word, after in zip(args, [*args[1:], None], strict=True):
+        option, inline, value = word.text.partition("=")
+        if option not in EXCLUDE_OPTIONS and not (name == "rg" and option in RG_GLOBS):
+            continue
+        held = word if inline else after
+        dropped = value if inline else after.text if after is not None else ""
+        if held is None or (option in RG_GLOBS and not dropped.startswith("!")):
+            continue
+        if inline or not held.open_glob:
+            found.append(held)
+    return found
 
 
 def name_filters(stage: list[Word], names: Names) -> list[Word]:
@@ -1168,8 +867,8 @@ def broad_filter(glob: str, names: Names) -> bool:
     return True
 
 
-def sed_script_words(args: list[str]) -> tuple[list[int], bool] | None:
-    """The indexes of the script words of a sed stage, and True when `-i` edits in place.
+def sed_script_words(args: list[str]) -> list[int] | None:
+    """The indexes of the script words of a sed stage.
 
     None when an option is unknown, a script comes from a file (`-f`), or a script is not plain
     (see `plain_sed_script`).
@@ -1177,7 +876,6 @@ def sed_script_words(args: list[str]) -> tuple[list[int], bool] | None:
     scripts: list[int] = []
     operands: list[int] = []
     from_option = False
-    in_place = False
     k = 0
     while k < len(args):
         text = args[k]
@@ -1187,11 +885,7 @@ def sed_script_words(args: list[str]) -> tuple[list[int], bool] | None:
             from_option = True
             scripts.append(k + 1)
             k += 1
-        elif text.startswith("--expression="):
-            return None
-        elif text.startswith("--in-place") or re.fullmatch(r"-[nErsuz]*i.*", text):
-            in_place = True
-        elif text not in SED_LONG_FLAGS and not re.fullmatch(r"-[nErsuz]+", text):
+        elif text not in SED_LONG_FLAGS and not SED_FLAG.fullmatch(text):
             return None
         k += 1
     operands = [k for k in operands if args[k] != "--"]
@@ -1199,7 +893,7 @@ def sed_script_words(args: list[str]) -> tuple[list[int], bool] | None:
         scripts = operands[:1]
     if not scripts or any(k >= len(args) or not plain_sed_script(args[k]) for k in scripts):
         return None
-    return scripts, in_place
+    return scripts
 
 
 def plain_sed_script(script: str) -> bool:
@@ -1288,7 +982,7 @@ def sed_command(script: str, at: int) -> int | None:
     return skip(script, end, "gpiImM0123456789") if letter == "s" else end
 
 
-def git_pathspecs(args: list[Word]) -> tuple[list[Word], list[str]]:
+def git_pathspecs(args: list[Word]) -> tuple[list[Word], list[Word]]:
     """The exclude pathspecs of a git stage, and the quoted pathspecs that pick names.
 
     git matches a quoted pathspec itself, and its `*` and `?` also match a name that starts with
@@ -1299,10 +993,9 @@ def git_pathspecs(args: list[Word]) -> tuple[list[Word], list[str]]:
     excludes = [a for a in args if not a.open_glob and is_exclude_pathspec(a.text)]
     candidates = args[texts.index("--") + 1 :] if "--" in texts else git_operands(args)
     picks = [
-        form
+        a
         for a in candidates
         if not a.open_glob and a not in excludes and re.search(r"[*?[]", a.text)
-        for form in pathspec_forms(a.text)
     ]
     return excludes, picks
 
@@ -1357,16 +1050,6 @@ class Blanks:
         )
 
 
-def blanked(text: str, spans: list[tuple[int, int]]) -> str:
-    """`text` with every character of `spans` but a newline turned into a blank."""
-    chars = list(text)
-    for start, end in spans:
-        for k in range(start, end):
-            if chars[k] != "\n":
-                chars[k] = " "
-    return "".join(chars)
-
-
 def span(word: Word) -> tuple[int, int]:
     return word.start, word.end
 
@@ -1407,6 +1090,9 @@ def command_blanks(text: str, names: Names, inner: bool = False) -> Blanks:
             out.glob.extend(span(w) for w in patterns if not w.open_glob)
             out.glob.extend(map(span, name_filters(stage, names)))
             out.named.extend(span(w) for w in search_scripts(stage) if not w.open_glob)
+            left_out = [span(w) for w in exclusions(stage)]
+            out.glob.extend(left_out)
+            out.named.extend(left_out)
             out.picks.extend(picks)
         stage = []
     for start, end in substitutions(masked):
@@ -1415,85 +1101,6 @@ def command_blanks(text: str, names: Names, inner: bool = False) -> Blanks:
         out.named.extend(found.named)
         out.picks.extend(found.picks)
     return out
-
-
-# A heredoc operator and its delimiter. `<<<` is a here string, and `$((1<<3))` a shift.
-HEREDOC_OPEN = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)\\?([A-Za-z_][A-Za-z0-9_]*)\2")
-
-
-def heredoc_masked(text: str) -> str:
-    """`text` with each heredoc body and its closing delimiter blanked, newlines kept.
-
-    A body line is data or a program, never a command line of this shell. A body that never
-    closes blanks every line after it, which makes fewer words patterns.
-    """
-    out: list[str] = []
-    pending: list[tuple[str, bool]] = []
-    for line in text.split("\n"):
-        if pending:
-            delimiter, tabs = pending[0]
-            if (line.lstrip("\t") if tabs else line) == delimiter:
-                pending.pop(0)
-            out.append(" " * len(line))
-            continue
-        out.append(line)
-        pending.extend((m.group(3), m.group(1) == "-") for m in HEREDOC_OPEN.finditer(line))
-    return "\n".join(out)
-
-
-def substitutions(text: str, backticks: bool = False) -> list[tuple[int, int]]:
-    """The inner span of each outermost `$(...)` of `text` that is not in single quotes, and of
-    each backtick substitution with `backticks`."""
-    out: list[tuple[int, int]] = []
-    quote: str | None = None
-    at = 0
-    while at < len(text):
-        char = text[at]
-        if quote == "'":
-            quote = None if char == "'" else quote
-        elif char == "\\":
-            at += 1
-        elif char == "'" and quote is None:
-            quote = "'"
-        elif char == '"':
-            quote = None if quote == '"' else '"'
-        elif text.startswith("$(", at) and not text.startswith("$((", at):
-            end = closing_paren(text, at + 2)
-            if end is None:
-                return out
-            out.append((at + 2, end))
-            at = end
-        elif backticks and char == "`":
-            end = text.find("`", at + 1)
-            end = len(text) if end < 0 else end
-            out.append((at + 1, end))
-            at = end
-        at += 1
-    return out
-
-
-def closing_paren(text: str, at: int) -> int | None:
-    """The index of the `)` that closes a `$(` whose body starts at `at`, quotes honoured."""
-    depth = 1
-    quote: str | None = None
-    while at < len(text):
-        char = text[at]
-        if quote == "'":
-            quote = None if char == "'" else quote
-        elif char == "\\":
-            at += 1
-        elif quote == '"':
-            quote = None if char == '"' else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return at
-        at += 1
-    return None
 
 
 # The words that make a later command see the output of a listing: a loop, a group, a condition,
@@ -1508,24 +1115,12 @@ QUIET_REDIRECTS = {"2>/dev/null", ">/dev/null", "1>/dev/null", "2>&1"}
 FIND_WRITES = {"-fprint", "-fprint0", "-fprintf", "-fls", "-delete", *FIND_ACTIONS}
 
 
-# Programs that run the text of their stdin, or that start a program or a shell that can.
-STDIN_RUNNERS = {
-    *("ssh", "docker", "podman", "kubectl", "make", "tsx", "ts-node", "psql", "mysql"),
-    *("npx", "npm", "pnpm", "yarn", "bunx", "uv", "uvx", "poetry", "pipx", "su", "runuser"),
-    *("chroot", "nsenter", "flock", "script", "expect", "at", "batch", "crontab", "pwsh"),
-    *("sftp", "ftp", "telnet", "mosh", "rsh", "nix", "nix-shell", "tmux", "screen", "gdb"),
-    *("lldb", "mail", "mailx", "dc", "m4", "gnuplot", "nvim", "read", "mapfile", "readarray"),
-    *("unshare", "firejail", "bwrap", "systemd-run", "pkexec", "sg", "fakeroot", "unbuffer"),
-    *("go", "cargo", "just", "rake", "bundle", "gradle", "mvn", "java", "jshell", "dotnet"),
-    *("irb", "julia", "R", "ghci", "tclsh", "wish", "guile", "racket", "elixir", "iex", "erl"),
-    *("osascript", "powershell", "adb", "vagrant", "ansible", "lxc", "incus", "nerdctl"),
-    *("helm", "oc", "gcloud", "aws", "az", "conda", "mamba", "pixi", "hatch", "pdm", "tox"),
-    *("nox", "mise", "asdf", "direnv", "sops", "doppler", "entr", "strace", "ltrace"),
-}
-# A step with one of these words can read its stdin as commands, as code or as file names.
-STDIN_READERS = (READERS - {"git"}).union(
-    WRAPPERS, INTERPRETERS, NAME_TAKERS, LISTERS, CONTROL_WORDS, KEYWORDS, STDIN_RUNNERS
+# The options of `git ls-files` that pick files and take no value.
+LS_FILES_OPTION = re.compile(
+    r"-[comdui]+|--(cached|others|modified|deleted|ignored|exclude-standard)"
 )
+# The git subcommands that print the contents of the files that a pathspec picks.
+GIT_CONTENT_VERBS = {"grep", "diff", "show", "log", "archive"}
 # The git subcommands that read a message from `-F -`.
 GIT_MESSAGE_VERBS = {"commit", "tag", "merge", "notes"}
 
@@ -1544,29 +1139,10 @@ def git_message(args: list[Word]) -> bool:
     )
 
 
-def text_step(stage: list[Word], line: str) -> str | None:
-    """`message` for a git message step, `data` for a program with no word of `STDIN_READERS`,
-    and None for a step that can run or expand its stdin. The command word is written with no
-    quote and no expansion."""
-    while stage and ASSIGNMENT.match(stage[0].text):
-        stage = stage[1:]
-    if not stage or line[stage[0].start : stage[0].end] != stage[0].text or "$" in stage[0].text:
-        return None
-    names = [basename(w.text) for w in stage]
-    if names[0] == "git":
-        return "message" if "git" not in names[1:] and git_message(stage[1:]) else None
-    return None if any(name == "git" or name in STDIN_READERS for name in names) else "data"
-
-
-def text_heredoc(line: str, opening: re.Match[str], rest: list[str]) -> bool:
-    """True when the one heredoc of `line` has a quoted delimiter and is the stdin of a text
-    step (`text_step`), whose output goes to the terminal or through a pipe into filters of
-    `LISTING_FILTERS`. A written file or another program could run the body later.
-
-    `rest` holds the lines after `line`. An unknown program can write the body to a file, so
-    after a `data` step each later command is inert (`INERT_COMMANDS`). A group or a function
-    on the line could hand the body to a shell, so the line holds no bracket.
-    """
+def message_heredoc(line: str, opening: re.Match[str]) -> bool:
+    """True when the one heredoc of `line` has a quoted delimiter and is the message of a git
+    step (`git_message`), whose output goes to the terminal or through a pipe into filters of
+    `LISTING_FILTERS`."""
     quoted = opening.group(2) != "" or "\\" in opening.group(0)
     if not quoted or line.count("<") != 2 or re.search(r"[#`(){}]", line):
         return False
@@ -1582,36 +1158,29 @@ def text_heredoc(line: str, opening: re.Match[str], rest: list[str]) -> bool:
     stage, redirects, joiner = commands[at]
     if any("<<" not in r and r not in QUIET_REDIRECTS for r in redirects):
         return False
-    kind = text_step(stage, line)
-    if kind is None:
+    while stage and ASSIGNMENT.match(stage[0].text):
+        stage = stage[1:]
+    if not stage or line[stage[0].start : stage[0].end] != "git" or not git_message(stage[1:]):
         return False
     while joiner in ("|", "|&") and at + 1 < len(commands):
         at += 1
         stage, _, joiner = commands[at]
         if not stage or stage[0].text not in LISTING_FILTERS:
             return False
-    if kind == "message":
-        return True
-    delimiter, tabs = opening.group(3), opening.group(1) == "-"
-    closes = (k for k, r in enumerate(rest) if (r.lstrip("\t") if tabs else r) == delimiter)
-    tail = rest[next(closes, len(rest)) + 1 :]
-    later = all(not words or words[0].text in INERT_COMMANDS for words, _, _ in commands[at + 1 :])
-    return later and inert_tail("\n".join(tail))
+    return True
 
 
-def without_text_bodies(text: str) -> str:
-    """`text` with the body of each text heredoc (`text_heredoc`) blanked, newlines kept.
+def without_messages(text: str) -> str:
+    """`text` with the body of each git message heredoc (`message_heredoc`) blanked, newlines
+    kept. A message can name `*.pem`, and git reads it as text.
 
-    Bash expands no glob in a body with a quoted delimiter, and a program that takes the body
-    as a message or as data expands none either. The lines before the heredoc hold no quote,
-    backslash, bracket or `#`, so the line that opens it is a command line for certain, and no
-    function of an earlier line stands in for its program.
+    The lines before the heredoc hold no quote, backslash, bracket or `#`, so the line that opens
+    it is a command line for certain, and no function of an earlier line stands in for git.
     """
     out: list[str] = []
     pending: list[tuple[str, bool, bool]] = []
     plain = True
-    lines = text.split("\n")
-    for at, line in enumerate(lines):
+    for line in text.split("\n"):
         if pending:
             delimiter, tabs, skip = pending[0]
             closes = (line.lstrip("\t") if tabs else line) == delimiter
@@ -1621,15 +1190,10 @@ def without_text_bodies(text: str) -> str:
             continue
         out.append(line)
         opens = list(HEREDOC_OPEN.finditer(line))
-        skip = plain and len(opens) == 1 and text_heredoc(line, opens[0], lines[at + 1 :])
+        skip = plain and len(opens) == 1 and message_heredoc(line, opens[0])
         pending.extend((m.group(3), m.group(1) == "-", skip) for m in opens)
         plain = plain and not re.search(r"['\"\\#`(){}]", HEREDOC_OPEN.sub("", line))
     return "\n".join(out)
-
-
-def without_bodies(text: str) -> str:
-    """`text` as the glob scan and the listing test read it."""
-    return without_text_bodies(without_quoted_bodies(text))
 
 
 def name_only_stages(spans: list[Word], text: str) -> list[list[Word]]:
@@ -1647,20 +1211,17 @@ def name_only_stages(spans: list[Word], text: str) -> list[list[Word]]:
         return []
     commands = simple_commands(spans)
     found: list[list[Word]] = []
-    for k, (words, _redirects, _joiner) in enumerate(commands):
-        if not words or words[0].text not in ("ls", "find"):
+    for k, (stage, _redirects, _joiner) in enumerate(commands):
+        if not stage or stage[0].text not in ("ls", "find"):
             continue
-        if words[0].text == "find" and any(w.text in FIND_WRITES for w in words):
+        if stage[0].text == "find" and any(w.text in FIND_WRITES for w in stage):
             continue
         if names_reach_terminal(commands, k):
-            found.append(words)
+            found.append(stage)
     return found
 
 
-Command = tuple[list[Word], list[str], str]
-
-
-def names_reach_terminal(commands: list[Command], at: int) -> bool:
+def names_reach_terminal(commands: list[SimpleCommand], at: int) -> bool:
     """True when the output of command `at` and of each filter a pipe feeds reach the terminal."""
     while True:
         words, redirects, joiner = commands[at]
@@ -1677,71 +1238,8 @@ def names_reach_terminal(commands: list[Command], at: int) -> bool:
             return False
 
 
-def simple_commands(spans: list[Word]) -> list[Command]:
-    """The words, the redirections and the joiner after each simple command of `spans`.
-
-    A redirection is one text such as `2>/dev/null` or `2>&1`. A joiner is `|`, `||`, `&&`,
-    `|&`, `;`, `&`, a newline, or empty at the end.
-    """
-    out: list[Command] = []
-    words: list[Word] = []
-    redirects: list[str] = []
-    k = 0
-    while k < len(spans):
-        word = spans[k]
-        if not word.operator:
-            words.append(word)
-            k += 1
-            continue
-        if word.text in "<>":
-            number = words and words[-1].text.isdigit() and words[-1].end == word.start
-            redirect = words.pop().text if number else ""
-            redirect += word.text
-            k += 1
-            while k < len(spans) and spans[k].operator and spans[k].text in "<>&":
-                redirect += spans[k].text
-                k += 1
-            if k < len(spans) and not spans[k].operator:
-                redirect += spans[k].text
-                k += 1
-            redirects.append(redirect)
-            continue
-        joiner = word.text
-        k += 1
-        if joiner in "|&" and k < len(spans) and spans[k].text in "|&" and spans[k].operator:
-            joiner += spans[k].text
-            k += 1
-        out.append((words, redirects, joiner))
-        words, redirects = [], []
-    out.append((words, redirects, ""))
-    return out
-
-
 def basename(path: str) -> str:
     return path[path.rfind("/") + 1 :]
-
-
-def glob_to_regex(glob: str) -> re.Pattern[str]:
-    """A shell glob as a whole-name regex: `*`, `?` and a `[...]` class; everything else literal.
-
-    Match it with `fullmatch`.
-    """
-    out = ""
-    i = 0
-    while i < len(glob):
-        c = glob[i]
-        bracket = bracket_at(glob, i) if c == "[" else None
-        if c == "*":
-            out += "[^/]*"
-        elif c == "?":
-            out += "[^/]"
-        elif bracket:
-            out += bracket[0]
-            i = bracket[1]
-        else:
-            out += re.escape(c)
-        i += 1
-    return re.compile(out)
 
 
 def remove_quotes(raw: str) -> str:
@@ -1803,30 +1301,21 @@ def expanded_words(raw: str) -> tuple[list[tuple[str, bool]], str | None]:
     return out, None
 
 
-def names_a_secret(
-    raw: str,
-    named: str,
-    cwd: str,
-    keys_by_name: bool,
-    names: Names,
-    globbed: str,
-    picks: list[str],
-    dotglob: bool,
+def named_secret(
+    named: str, folders: list[str], keys_by_name: bool, names: Names, program: bool = False
 ) -> str | None:
-    """The first path in the command that names a credential file, or None.
+    """The first path in the command `named` that is a credential name, or None.
 
     Split on punctuation rather than taken from the parsed words, so a path inside a `node -e`
-    script body is seen too. A `.example` is the committed reference and is never a secret.
-    The literal name scan reads `named`, the command without the words that `command_blanks`
-    skips for it. The glob scan reads `globbed` (the command without its quoted patterns) as
-    bash expands it, and each `find` pattern of `picks` as `find` matches it. With `dotglob`, a
-    glob matches a name that starts with `.` as `find` does.
+    script body is seen too. A `.example` is the committed reference and is never a secret. A key
+    name with no `/` counts when it names a file in one of `folders`: in the text of a `program`,
+    `field.key` is a property.
     """
     found, too_many = expanded_words(named)
     if too_many is not None:
         return too_many
     for word, from_braces in found:
-        for fragment in NOT_PATH.split(word):
+        for fragment in NOT_PATH.split(EXAMPLE_GLOB.sub(".env.example", word)):
             # `curl -d @.env` names the file after an `@`.
             fragment = fragment.lstrip("@")
             if fragment == "":
@@ -1834,85 +1323,301 @@ def names_a_secret(
             # A brace group is shell syntax, never script text, so its key name counts by name.
             keys = (
                 keys_by_name
-                or from_braces
+                or (from_braces and not program)
                 or "/" in fragment
-                or os.path.exists(os.path.join(cwd, fragment))
+                or any(os.path.exists(os.path.join(folder, fragment)) for folder in folders)
             )
             if is_credential(fragment, names, keys):
                 return fragment
+    return None
+
+
+def family_glob(globbed: str, picks: list[str], names: Names, dotglob: bool) -> str | None:
+    """The first glob of the command that names a credential family, or None.
+
+    `globbed` is the command without its quoted patterns, and `picks` holds the name patterns of
+    `find` and git, which match a name that starts with `.`. Quoted text counts too: a shell that
+    a program starts expands it.
+    """
     found, too_many = expanded_words(globbed)
     if too_many is not None:
         return too_many
-    # The trust test reads the raw command: a pattern word that `globbed` blanks can still hold a
-    # substitution that runs before the glob expands.
-    clean = {} if dotglob or not listing_trusted(raw) else clean_globs(globbed, cwd, names)
-    moves = any(basename(word) in ("cd", "pushd", "popd") for word in command_words(raw))
     command = " ".join(word for word, _ in found)
     # Split on the shell operators too, so `*.pem;` and `$(cat *.pem)` give the glob alone. The
     # blank-split words stay too, so a bracket that holds an operator (`id_[r;]sa`) is read whole.
-    # Program text puts punctuation around a glob word (`['cat *.pem'],`), and a shell that the
-    # program starts expands the word alone, so the pieces without that punctuation count too.
-    shell_pieces = [*re.split(r"\s+", command), *SHELL_SPLIT.split(command)]
+    shell_pieces = [*command.split(), *SHELL_SPLIT.split(command)]
     program_pieces = [p for s in shell_pieces for p in PROGRAM_SPLIT.split(s) if p != s]
-    for piece in [*shell_pieces, *program_pieces]:
-        # The `*` and `?` of `$*` and `$?` are no glob, so the test runs without the expansions.
-        # In a glob word an expansion that stands for any text reads as `*`: `${p}id_rsa?` is
-        # `*id_rsa?`. A `${...}` keeps the text after its name and subscript, so the glob of
-        # `${x:-*.pem}` counts and the subscript of `${PIPESTATUS[0]}` does not.
-        # `glob_reads_secret` tests the base name, so only a glob character there counts: a
-        # bracket in a folder, as in `/\[x/,$p`, leaves the base name `,$p` with no glob. A
-        # `${...}` turns into `*` there, and the `/` of its text, as in `${x:-*/}id_rsa`, does
-        # not split it, so a piece with `${` is tested whole.
-        probe = NUMBER_PARAM.sub("", piece)
-        probe = re.sub(r"\$[0-9*@-]", "", probe)
-        probe = PARAMETER.sub(r"\1", probe)
-        probe = re.sub(r"\$\{([^}]*)\}", r"\1", probe)
-        probe = re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "", probe)
-        if not re.search(r"[*?\[]", probe if "${" in piece else basename(probe)):
-            if variable_reads_secret(piece, cwd, moves, names):
+    for piece in dict.fromkeys([*shell_pieces, *program_pieces]):
+        for form in glob_forms(piece):
+            if reads_family(form, names, dotglob, "$" in piece):
                 return piece
-            continue
-        if glob_reads_secret(piece, names, dotglob) and not clean.get(piece, False):
-            return piece
-    # `find` matches a name that starts with `.` to any pattern.
-    return next((pick for pick in picks if glob_reads_secret(pick, names, True)), None)
+    return next((pick for pick in picks if reads_family(pick, names, True, False)), None)
 
 
-def variable_reads_secret(piece: str, cwd: str, moves: bool, names: Names) -> bool:
-    """True when a variable in the last part of the path `piece` can name a credential file.
+def glob_forms(piece: str) -> list[str]:
+    """The glob word `piece` with each expansion as `*`, and with the default text of each
+    `${name:-text}`. No form when the word holds no glob character of its own."""
+    # The `*` and `?` of `$*` and `$?` are no glob, so the test runs without the expansions. A
+    # `${...}` keeps the text after its name and subscript, so the glob of `${x:-*.pem}` counts
+    # and the subscript of `${PIPESTATUS[0]}` does not. Its text can hold a `/`, so a piece with
+    # `${` is tested whole, and any other piece by its base name.
+    probe = NUMBER_PARAM.sub("", piece)
+    probe = re.sub(r"\$[0-9*@-]", "", probe)
+    probe = PARAMETER.sub(r"\1", probe)
+    probe = re.sub(r"\$\{([^}]*)\}", r"\1", probe)
+    probe = re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "", probe)
+    if not wildcard(probe if "${" in piece else basename(probe)):
+        return []
+    forms = [piece, DEFAULT_TEXT.sub(r"\1", piece)]
+    return [TEXT_EXPANSION.sub("*", NUMBER_PARAM.sub("0", form)) for form in dict.fromkeys(forms)]
 
-    The variable reads as `*`. The guard lists a literal folder part (`~` and `$HOME` count as
-    literal) and counts the word when it holds a credential file that the base name can match,
-    or when it exists and cannot be listed. A computed folder is unknown, as in `cat $F`.
+
+def reads_family(word: str, names: Names, any_dot: bool, expanded: bool) -> bool:
+    """True when the glob `word` names a credential family.
+
+    With `dotglob` off, bash matches a name that starts with `.` only to a glob that starts with
+    a literal `.`. An expansion in front can give that `.`. With `any_dot`, the glob matches such
+    a name as `find` does.
     """
-    folder, slash, base = piece.rpartition("/")
-    if not slash or not TEXT_EXPANSION.search(base):
+    base = basename(word)
+    if not wildcard(base) or base.endswith(".example"):
         return False
-    folder = re.sub(r"^\$(HOME|\{HOME\})(?=/|$)", "~", folder)
-    if re.search(r"[$`*?\[{}]", folder):
-        return False
-    root = os.path.expanduser(folder) if folder else "/"
-    if not os.path.isabs(root):
-        if moves:
-            return True
-        root = os.path.join(cwd, root)
-    if not os.path.lexists(root):
-        return False
-    try:
-        glob = glob_to_regex(TEXT_EXPANSION.sub("*", NUMBER_PARAM.sub("0", base)))
-        entries = os.listdir(root)
-    except (OSError, re.error):
+    dot = any_dot or base.startswith(".") or (base.startswith("*") and expanded)
+    if SECRET_BASENAME.fullmatch(base) or any(rx.fullmatch(base) for _, rx in names.extra):
         return True
-    paths = [os.path.join(root, entry) for entry in entries if glob.fullmatch(entry)]
-    return any(
-        is_credential(path, names, True) or is_credential(os.path.realpath(path), names, True)
-        for path in paths
-    )
+    return names_family(base, [n for n in names.glob_targets if dot or not n.startswith(".")])
+
+
+class Match(NamedTuple):
+    """A word or a listing of the command, and the credential file it gives. The file is None
+    when the walk of a listing stopped at its limit."""
+
+    text: str
+    path: str | None
+
+
+def parsed(text: str) -> list[shell_steps.Step]:
+    """The steps of `text`. Text that the parser cannot read is one step that can expand each
+    word."""
+    try:
+        return shell_steps.parse(text)
+    except shell_steps.ShellSyntaxError:
+        words = [w for w in SHELL_SPLIT.split(remove_quotes(text)) if w]
+        return [shell_steps.Step([shell_steps.Word(w, w, 0, 0, expands=True) for w in words])]
+
+
+class Line(NamedTuple):
+    """A command line that the command runs, traced to its commands."""
+
+    flow: Flow
+    # Where the line starts in the whole text, or None for text that bash reads anew.
+    offset: int | None
+    # The line is a substitution, so its output goes into another command.
+    printed: bool
+
+
+def command_lines(
+    text: str, place: Place, offset: int | None = 0, printed: bool = False
+) -> Iterator[Line]:
+    """`text` and each command line inside it: its substitutions, those of its unquoted heredoc
+    bodies, and the text that it gives to a shell."""
+    flow = trace(text, place)
+    yield Line(flow, offset, printed)
+    for start, end in flow.outline.substitutions:
+        inner = None if offset is None else offset + start
+        yield from command_lines(text[start:end], flow.at(start), inner, printed=True)
+    fed = shell_fed(flow)
+    for k, command in enumerate(flow.commands):
+        scripts = shell_scripts(texts_of(command))
+        for doc in command.step.heredocs:
+            if k in fed:
+                scripts.append(doc.body)
+            if not doc.quoted:
+                # A quote in a body is a plain character.
+                body = re.sub(r"['\"]", "_", doc.body)
+                for start, end in substitutions(body, backticks=True):
+                    yield from command_lines(doc.body[start:end], command.place, None, True)
+        for script in scripts:
+            yield from command_lines(script, command.place, None)
+
+
+def texts_of(command: Command) -> list[str]:
+    return [word.text for word in command.step.words]
+
+
+def unprefixed(texts: list[str]) -> list[str]:
+    """`texts` without the assignments and the programs of `PREFIXES` in front of the command."""
+    while texts and (ASSIGNMENT.match(texts[0]) or basename(texts[0]) in PREFIXES):
+        prefix, texts = basename(texts[0]), texts[1:]
+        values = PREFIXES.get(prefix, "")
+        while texts and texts[0].startswith("-") and prefix in PREFIXES:
+            takes = len(texts[0]) == 2 and texts[0][1] in values
+            texts = texts[2 if takes else 1 :]
+        if prefix == "timeout":
+            texts = texts[1:]
+    return texts
+
+
+def shell_words(texts: list[str]) -> list[str]:
+    """The words after the shell that the step `texts` runs on this machine, else none."""
+    run = unprefixed(texts)
+    if not run or basename(run[0]) in REMOTE:
+        return []
+    at = next((k for k, text in enumerate(run) if basename(text) in SHELLS), None)
+    if at is None:
+        return []
+    # `busybox sh` names its shell in the second word.
+    return run[at + 2 :] if basename(run[at]) == "busybox" else run[at + 1 :]
+
+
+def shell_scripts(texts: list[str]) -> list[str]:
+    """The command lines that the step `texts` gives to a shell: `sh -c <line>` and `eval`."""
+    if texts[:1] == ["eval"]:
+        return [" ".join(texts[1:])]
+    return [
+        line
+        for option, line in pairwise(shell_words(texts))
+        if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", option)
+    ]
+
+
+def runs_stdin(texts: list[str]) -> bool:
+    """True when the step `texts` is a shell that reads its commands from its stdin."""
+    run = unprefixed(texts)
+    if not run or basename(run[0]) in READERS:
+        return run[:1] in (["."], ["source"]) and run[1:2] != [] and run[1] in STDIN_PATHS
+    if not any(basename(text) in SHELLS for text in run) or basename(run[0]) in REMOTE:
+        return False
+    rest = shell_words(texts)
+    while rest and rest[0][:1] in ("-", "+") and rest[0] not in ("-", "--"):
+        letters = "" if rest[0].startswith("--") else rest[0][1:]
+        if "c" in letters or "s" in letters:
+            return "c" not in letters
+        takes = letters[-1:] in ("o", "O") or rest[0] in ("--rcfile", "--init-file")
+        rest = rest[2 if takes else 1 :]
+    if rest and rest[0] in ("-", "--"):
+        rest = rest[1:]
+    return not rest or rest[0] in STDIN_PATHS
+
+
+def shell_fed(flow: Flow) -> set[int]:
+    """The commands of `flow` whose heredoc a shell runs: a shell, and a `cat` or a `tee` that a
+    pipe feeds into one."""
+    out: set[int] = set()
+    for k, command in enumerate(flow.commands):
+        if runs_stdin(texts_of(command)):
+            passed = (s for s in command.sources if texts_of(flow.commands[s])[:1] in PASSES)
+            out.update((k, *passed))
+    return out
+
+
+# The commands that hand their stdin on as it is.
+PASSES = (["cat"], ["tee"])
+
+
+def program_spans(lines: list[Line]) -> list[tuple[int, int]]:
+    """The spans of the whole text that hold program text: a heredoc body that no shell runs, and
+    the text after `python3 -c` or `node -e`."""
+    out: list[tuple[int, int]] = []
+    for line in lines:
+        if line.offset is None:
+            continue
+        fed = shell_fed(line.flow)
+        for k, command in enumerate(line.flow.commands):
+            docs = [] if k in fed else command.step.heredocs
+            spans = [(doc.start, doc.end) for doc in docs]
+            spans += [(word.start, word.end) for word in inline_programs(command.step.words)]
+            out.extend((line.offset + start, line.offset + end) for start, end in spans)
+    return [(start, end) for start, end in out if end > start]
+
+
+def inline_programs(step: list[shell_steps.Word]) -> list[shell_steps.Word]:
+    """The word of a step that an interpreter runs as its program. The option stands right after
+    the interpreter and its flags."""
+    at = next((k for k, w in enumerate(step) if INTERPRETER.fullmatch(basename(w.text))), None)
+    for option, word in pairwise(step[at + 1 :] if at is not None else []):
+        if not option.text.startswith("-"):
+            break
+        if PROGRAM_OPTION.fullmatch(option.text):
+            return [word]
+    return []
+
+
+# The text in front of an item of `files=(a b)`. The parser reads the items as a command.
+ARRAY_ITEMS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=\([^()]*$")
+
+
+def glob_match(line: Line, outer: bool, names: Names, disk: Disk, dotglob: bool) -> Match | None:
+    """The first glob word of `line` that matches a credential file on disk. `outer` is the whole
+    command, whose `ls` and `find` words can reach only the terminal."""
+    text = line.flow.text
+    for step in parsed(blanked(text, command_blanks(text, names, inner=not outer).glob)):
+        place = line.flow.at(first(step))
+        # The patterns of `case` and `[[` match text. A glob in command position is such a
+        # pattern too, on a line after `case`.
+        tests = [w.text for w in step.words[:1]] in (["case"], ["[["])
+        items = 0 if ARRAY_ITEMS.search(text[: max(first(step), 0)]) else 1
+        for word in [] if tests else [*step.words[items:], *step.redirects]:
+            path = word_match(word.text, word, place, disk, dotglob)
+            if path is not None:
+                return Match(word.text, path)
+        for word in step.assignments:
+            value = word.text.partition("=")[2]
+            path = word_match(value, word, place, disk, dotglob) if word.expands else None
+            if path is not None:
+                return Match(value, path)
+    return None
+
+
+def word_match(
+    text: str, word: shell_steps.Word, place: Place, disk: Disk, dotglob: bool
+) -> str | None:
+    """The credential file that the text of the shell word `word` can give to a reader, or None.
+
+    Bash expands a glob that a variable brings in only outside quotes, and there it also splits
+    the value at its blanks.
+    """
+    opened = word.expands or word.hidden
+    for part in (expand_braces(text) or []) if opened else [text]:
+        part = without_substitutions(part)
+        if not word.expands:
+            part = as_literal(part)
+        for form in place.forms(part, as_words if word.expands else as_literal):
+            for piece in form.split(SPLIT):
+                found = path_match(piece, opened, piece != part, place, disk, dotglob)
+                if found is not None:
+                    return found
+    return None
+
+
+def path_match(
+    text: str, opened: bool, filled: bool, place: Place, disk: Disk, dotglob: bool
+) -> str | None:
+    """The credential file that the path or glob `text` names on disk, or None.
+
+    An expansion in the base name reads as `*`. A path with a computed folder gives none. A path
+    with a value filled in is looked up as it is: the name scan never saw it.
+    """
+    folder, slash, base = text.rpartition("/")
+    varied = TEXT_EXPANSION.search(NUMBER_PARAM.sub("0", base))
+    if re.search(r"[$`]", folder) or (not slash and varied and varied.start() == 0):
+        return None
+    if ARGUMENT.fullmatch(base):
+        return None
+    base = TEXT_EXPANSION.sub("*", NUMBER_PARAM.sub("0", base))
+    globs = opened and (wildcard(base) or wildcard(folder))
+    if not (globs or filled or base in PLACED_NAMES):
+        return None
+    dots = dotglob or varied is not None
+    found = (disk.glob(path, dots) for path in place.paths(folder + slash + base))
+    return next((path for path in found if path is not None), None)
 
 
 def is_credential(fragment: str, names: Names, keys: bool) -> bool:
     """True when the path `fragment` names a credential file. A key name counts with `keys`."""
-    if ".aws/credentials" in fragment or SESSION_PATH.search(fragment):
+    if any(path in fragment for path in LOGIN_PATHS) or SESSION_PATH.search(fragment):
+        return True
+    if HOME_NPMRC.fullmatch(fragment) or fragment == os.path.expanduser("~/.npmrc"):
         return True
     base = basename(fragment)
     # A sentence can end in a `.example` name, and its full stop is no part of the name.
@@ -1921,161 +1626,6 @@ def is_credential(fragment: str, names: Names, keys: bool) -> bool:
     if SECRET_BASENAME.fullmatch(base) or any(rx.fullmatch(base) for _, rx in names.extra):
         return not names.plain(fragment)
     return keys and KEY_BASENAME.fullmatch(base) is not None
-
-
-def glob_dirs(text: str, cwd: str) -> list[tuple[str, str | None]]:
-    """Each unquoted glob word of `text`, with the directory that bash expands it in.
-
-    The directory follows each step `cd <literal path>` that stands alone between `;`, `&&` and
-    newlines. It is None after a `cd` that does not exist, and for every word when the text
-    runs a `cd`, `pushd` or `popd` in another form, such as in a subshell.
-    """
-    moves = sum(1 for word in command_words(text) if basename(word) in ("cd", "pushd", "popd"))
-    steps: list[tuple[list[Word], str]] = [([], "")]
-    for word in word_spans(text):
-        if not word.operator:
-            if steps[-1][1]:
-                steps.append(([], ""))
-            steps[-1][0].append(word)
-        else:
-            steps[-1] = (steps[-1][0], steps[-1][1] + word.text)
-    followed = 0
-    directory: str | None = cwd
-    out: list[tuple[str, str | None]] = []
-    before = ""
-    for step, after in steps:
-        plain = all(re.fullmatch(r"(&&|[;\n])*", joiner) for joiner in (before, after))
-        if plain and len(step) == 2 and step[0].text == "cd" and literal_path(step[1]):
-            followed += 1
-            path = os.path.normpath(os.path.join(directory, step[1].text)) if directory else None
-            directory = path if path and os.path.isdir(path) else None
-        out.extend((w.text, directory) for w in step if w.open_glob)
-        before = after
-    if followed != moves:
-        return [(word, None) for word, _ in out]
-    return out
-
-
-def listing_trusted(text: str) -> bool:
-    """True when no step of `text` can change a folder or run a program before a glob expands.
-
-    Every step between `;`, `&&` and newlines is `cd <literal path>` or a command of
-    `LISTING_READERS`, and each pipe feeds a command of `LISTING_FILTERS`. A substitution, a
-    process substitution, a heredoc, a background `&`, `||`, a group, an assignment and any
-    redirection but `>/dev/null` and `2>/dev/null` make it False.
-    """
-    if re.search(r"\$\(|`|<\(|>\(|<<", text):
-        return False
-    spans = word_spans(text)
-    stage: list[str] = []
-    filters = False
-    k = 0
-    while k <= len(spans):
-        span = spans[k] if k < len(spans) else None
-        if span is not None and not span.operator:
-            stage.append(span.text)
-            k += 1
-            continue
-        if stage and not stage_trusted(stage, filters):
-            return False
-        joiner = "" if span is None else span.text
-        nxt = spans[k + 1] if k + 1 < len(spans) else None
-        if joiner == ">":
-            if nxt is None or nxt.operator or nxt.text != "/dev/null":
-                return False
-            if stage and stage[-1] == "2" and spans[k - 1].end == span.start:
-                stage.pop()
-            k += 2
-            continue
-        stage = []
-        if joiner == "&" and nxt is not None and nxt.operator and nxt.text == "&":
-            filters, k = False, k + 2
-        elif joiner == "|" and not (nxt is not None and nxt.operator):
-            filters, k = True, k + 1
-        elif joiner in ("", ";", "\n"):
-            filters, k = False, k + 1
-        else:
-            return False
-    return True
-
-
-def stage_trusted(words: list[str], filtered: bool) -> bool:
-    """True for a `cd <literal path>` step, a sed run with a plain script and no `-i`, or a
-    command of `LISTING_READERS`, or of `LISTING_FILTERS` when a pipe feeds it."""
-    if words[0] == "cd" and not filtered:
-        return len(words) == 2 and not re.match(r"[-~]|.*[$`*?[]", words[1])
-    if words[0] == "sed" and not filtered:
-        found = sed_script_words(words[1:])
-        return found is not None and not found[1]
-    # A bare name only: `/tmp/x/cat` or `X=1 cat` is another program or environment.
-    return words[0] in (LISTING_FILTERS if filtered else LISTING_READERS)
-
-
-def clean_globs(text: str, cwd: str, names: Names) -> dict[str, bool]:
-    """Each unquoted glob word of `text`, True when it matches real files at every place it
-    stands and none of them, or the target of a link among them, is a credential file.
-
-    The listing is from the time of the hook, so the caller calls this only when `listing_trusted`
-    says that no step of the raw command can change the folder before the glob runs.
-    """
-    clean: dict[str, bool] = {}
-    for word, directory in glob_dirs(text, cwd):
-        matches = real_matches(word, directory)
-        safe = bool(matches) and not any(
-            is_credential(path, names, True) or is_credential(os.path.realpath(path), names, True)
-            for path in matches or []
-        )
-        clean[word] = clean.get(word, True) and safe
-    return clean
-
-
-def real_matches(word: str, directory: str | None) -> list[str] | None:
-    """The paths that bash makes of the glob `word` in `directory` with `dotglob` off.
-
-    None when the folder part holds a glob, an expansion or a `~`, when a relative word has no
-    known directory, or when the folder cannot be listed.
-    """
-    folder, _, base = word.rpartition("/")
-    if re.search(r"[$`{}~]", word) or re.search(r"[*?[]", folder) or not re.search(r"[*?[]", base):
-        return None
-    if word.startswith("/"):
-        root = folder or "/"
-    elif directory is None:
-        return None
-    else:
-        root = os.path.join(directory, folder)
-    try:
-        glob = glob_to_regex(base)
-        entries = os.listdir(root)
-    except (OSError, re.error):
-        return None
-    dot = base.startswith(".")
-    return [os.path.join(root, e) for e in entries if (dot or e[0] != ".") and glob.fullmatch(e)]
-
-
-def literal_path(word: Word) -> bool:
-    """True for a word that bash passes as written: no glob, expansion, `~` or option."""
-    return word.text != "" and not word.open_glob and not re.match(r"[-~]|.*[$`]", word.text)
-
-
-def glob_reads_secret(piece: str, names: Names, any_dot: bool) -> bool:
-    """True when the glob `piece` can match a credential name.
-
-    With `dotglob` off, bash matches a name that starts with `.` only to a glob that starts with
-    a literal `.`. An expansion in front can give that `.`, so it counts as one. With `any_dot`,
-    the glob matches such a name as `find` does.
-    """
-    word = TEXT_EXPANSION.sub("*", NUMBER_PARAM.sub("0", piece))
-    base = basename(word)
-    dot = any_dot or base.startswith(".") or (base.startswith("*") and "$" in piece)
-    targets = [name for name in names.glob_targets if dot or not name.startswith(".")]
-    try:
-        glob = glob_to_regex(base)
-        return any(glob.fullmatch(name) for name in targets) or glob_matches_key(base)
-    except re.error as error:
-        # A glob this cannot read is refused: failing open here would skip the guard.
-        print(f"{HOOK}: cannot read the glob {piece} ({error})", file=sys.stderr)
-        return True
 
 
 def command_words(command: str) -> list[str]:
@@ -2092,8 +1642,9 @@ def command_words(command: str) -> list[str]:
             expect_command = True
             in_wrapper = False
             continue
-        # `find -exec cat {} +` runs the word after the action.
-        if token in FIND_ACTIONS:
+        # `find -exec cat {} +` and `fd -x cat` run the word after the action.
+        lists = basename(out[-1]) if out else ""
+        if token in FIND_ACTIONS or (lists in ("fd", "fdfind") and FD_ACTION.fullmatch(token)):
             expect_command = True
             continue
         # A command substitution inside one word, `"$(cat x)"` or `` `cat x` ``, runs a command.
@@ -2126,31 +1677,54 @@ def reader_in(command: str) -> str | None:
     return "<" if "<" in words(command) or re.search(r"\$\(\s*<", command) else None
 
 
-def deny(path: str, names: Names) -> None:
+FORBIDDEN = "and `.claude/rules/lw/secrets.md` forbids reading one."
+
+
+def hint_for(path: str, names: Names) -> str:
     base = basename(path)
     hint = next(
         (e.get("hint") for e, rx in names.extra if e.get("hint") and rx.fullmatch(base)), None
     )
-    # A glob that the literal name test does not hold is refused for what it could expand to.
-    what = "is" if is_credential(path, names, True) else "could match"
-    hookio.deny(
-        f"`{path}` {what} a credential file, and `.claude/rules/lw/secrets.md` forbids reading "
-        "one. "
-        + (
-            hint
-            or f"Read `.env.example` for the key names, or ask `{names.env_command}` about a key; "
-            "it prints no value."
+    return hint or (
+        f"Read `.env.example` for the key names, or ask `{names.env_command}` about a key; "
+        "it prints no value."
+    )
+
+
+def name_reason(word: str, names: Names) -> str:
+    # A glob is refused for what it could expand to.
+    what = "is" if is_credential(word, names, True) else "could match"
+    return f"`{word}` {what} a credential file, {FORBIDDEN} {hint_for(word, names)}"
+
+
+def match_reason(found: Match, cwd: str, names: Names) -> str:
+    assert found.path is not None
+    path = shown(found.path, cwd)
+    return (
+        f"`{found.text}` matches `{path}`, which is a credential file, {FORBIDDEN} Name the files, "
+        f"or use a pattern that leaves it out. {hint_for(path, names)}"
+    )
+
+
+def listing_reason(found: Match, cwd: str, names: Names) -> str:
+    start = f"`{found.text}` lists file names, and a reader reads each one. "
+    if found.path is None:
+        return (
+            f"{start}The guard cannot look for a credential file in all of them: it stops at "
+            f"{LIMIT:,} entries. Name a narrower path, or bound the listing with a pattern such as "
+            "`find . -name '*.md'`."
         )
+    path = shown(found.path, cwd)
+    return (
+        f"{start}It gives `{path}`, which is a credential file, {FORBIDDEN} Name the files, or "
+        f"bound the listing with a pattern such as `find . -name '*.md'`. {hint_for(path, names)}"
     )
 
 
-def deny_listing(listing: str, names: Names) -> None:
-    hookio.deny(
-        f"`{listing}` lists file names, and a reader reads each one. A listing can name a "
-        "credential file, and `.claude/rules/lw/secrets.md` forbids reading one. Name the files, "
-        f"or bound the listing with a pattern such as `find . -name '*.md'`. Ask "
-        f"`{names.env_command}` about a key; it prints no value."
-    )
+def shown(path: str, cwd: str) -> str:
+    """`path` from the folder of the command when it is in that folder."""
+    path = os.path.normpath(path)
+    return path[len(cwd) + 1 :] if path.startswith(cwd.rstrip("/") + "/") else path
 
 
 def check(payload: dict[str, Any]) -> None:
@@ -2176,15 +1750,11 @@ def check(payload: dict[str, Any]) -> None:
     cwd = str(payload.get("cwd")) if isinstance(payload.get("cwd"), str) else os.getcwd()
     # The checks skip the words of each engine step that the env check exempts.
     target = env_guard.blank(command, check.exempt)
-    target = blanked(target, python_stars(target))
-    secret = secret_read(target, cwd, names)
-    listing = None if secret is not None else listing_read(target, cwd)
+    reason = refusal(target, cwd, names)
     asked = check.first("ask")
     # A deny wins. An ask of the env check that no deny covers asks.
-    if secret is not None:
-        deny(secret, names)
-    elif listing is not None:
-        deny_listing(listing, names)
+    if reason is not None:
+        hookio.deny(reason)
     elif asked is not None:
         hookio.ask(asked.reason)
 
@@ -2205,104 +1775,219 @@ def runs_dotglob_shell(command: str) -> bool:
     return False
 
 
-def substitution_bodies(text: str) -> list[str]:
-    """The body of each `$(...)` and backtick substitution of `text`, nested ones too."""
+def takes_names(command: Command, text: str) -> bool:
+    """True when the command hands each line it reads to a reader as a file name. A `read` puts
+    the line in a variable, and a reader of the loop takes it from there."""
+    name = basename("".join(unprefixed(texts_of(command))[:1]))
+    if name not in NAME_TAKERS:
+        return name in READS
+    return any(basename(w) in READERS for w in command_words(text[command.start : command.end]))
+
+
+def runs_reader_on_each(command: Command) -> bool:
+    """True for a `find` or a `fd` with an action that runs a reader or a wrapper."""
+    texts = unprefixed(texts_of(command))
+    fd = basename("".join(texts[:1])) in ("fd", "fdfind")
+    return any(
+        (FD_ACTION.fullmatch(option) if fd else option in FIND_ACTIONS)
+        and basename(after) in READERS | WRAPPERS
+        for option, after in pairwise(texts)
+    )
+
+
+def listing_match(line: Line, names: Names) -> Match | None:
+    """The first listing in `line` that hands a credential file to a reader, or None.
+
+    A listing reaches a reader through a substitution whose output keeps the names, a pipe into
+    `xargs` or a `read` loop, or a `find` action. `cat $(ls -a | grep env)` reads `.env`.
+    """
+    text, commands = line.flow.text, line.flow.commands
+    for command in commands:
+        read = [commands[k] for k in command.sources] if takes_names(command, text) else []
+        if runs_reader_on_each(command):
+            read.append(command)
+        hits = (listed_file(text, source, names) for source in read)
+        hit = next((hit for hit in hits if hit is not None), None)
+        hit = hit or pathspec_file(command.words, command.place, names)
+        if hit is not None:
+            return hit
+    printed = line.flow.printed if line.printed else ()
+    hits = (listed_file(text, commands[k], names) for k in printed)
+    return next((hit for hit in hits if hit is not None), None)
+
+
+def argument_lists(step: list[shell_steps.Word], place: Place) -> list[list[str]]:
+    """The words of a step as bash passes them, its globs as written: one list for each value
+    that a variable can hold."""
+    choices: list[list[list[str]]] = []
+    for word in step:
+        parts = (expand_braces(word.text) if word.expands else None) or [word.text]
+        forms = [place.forms(part, as_words if word.expands else str) for part in parts]
+        if len(parts) == 1:
+            choices.append([form.split(SPLIT) for form in forms[0]])
+        else:
+            choices.append([[form for each in forms for form in each]])
+    if math.prod(map(len, choices)) > MOST_VALUES:
+        return [[word.text for word in step]]
+    return [list(itertools.chain(*chosen)) for chosen in itertools.product(*choices)]
+
+
+def listed_file(text: str, command: Command, names: Names) -> Match | None:
+    """The credential file that the listing `command` prints, or None. The match has no file when
+    the walk stops at its limit."""
+    line = text[command.start : command.end]
+    disk = names.disk()
+    for texts in argument_lists(command.step.words, command.place):
+        name, *args = unprefixed(texts) or [""]
+        name = basename(name)
+        if name in ("locate", "plocate"):
+            return Match(line, None)
+        if name not in LISTERS | {"git"}:
+            continue
+        lister = {"find": find_file, "ls": ls_file, "git": git_file}.get(name, fd_file)
+        for folder in command.place.folders:
+            path = lister(args, folder, disk, names)
+            if path is not None:
+                return Match(line, path)
+    return Match(line, None) if disk.full else None
+
+
+def on_disk(operands: list[str], folder: str) -> list[str]:
+    """The operands of a listing as bash expands them in `folder`. A computed one gives none."""
     out: list[str] = []
-    for start, end in substitutions(text, backticks=True):
-        body = text[start:end]
-        out.extend([body, *substitution_bodies(body)])
+    for operand in operands:
+        if wildcard(operand):
+            out.extend(sorted(glob.glob(os.path.join(folder, operand))))
+        elif not re.search(r"[$`]", operand):
+            out.append(operand)
     return out
 
 
-def pipeline_stages(text: str) -> list[tuple[list[Word], bool]]:
-    """The stages of `text`, each with True when a pipe feeds its output to the next stage.
-
-    A brace does not end a stage, so the `{}` of `xargs -I{} cat {}` keeps `cat` in the `xargs`
-    stage.
-    """
-    spans = [w for w in word_spans(text) if not (w.operator and w.text in "{}")]
-    return [(words, joiner in ("|", "|&")) for words, _, joiner in simple_commands(spans)]
-
-
-def stage_text(text: str, stage: list[Word]) -> str:
-    return text[stage[0].start : stage[-1].end]
+def can_give(base: str, names: Names, placed: bool) -> bool:
+    """True when the name pattern `base` of `find` can match a credential name. With `placed`, a
+    name that is a credential only in its folder counts too, such as `credentials`."""
+    if placed and (base in PLACED_NAMES or base.endswith((".json", ".yml"))):
+        return True
+    if not wildcard(base):
+        return is_credential(f"x/{base}", names, True)
+    return can_match_credential(base, names.glob_targets)
 
 
-def unbounded_listing(stage: list[Word], cwd: str) -> bool:
-    """True when the stage lists file names that no pattern of its own bounds.
+def find_can_give(find: find_expression.Find, names: Names, placed: bool) -> bool:
+    """True when the tests of `find` leave room for a credential file, before any walk."""
 
-    A glob operand of `ls` and a name test of `find` or `git ls-files` bound the names, and the
-    glob scan reads each of them. A literal operand of `ls` bounds them only when it is a file.
-    """
+    def answer(test: str, value: str) -> bool | None:
+        if test in ("-name", "-iname"):
+            base = value.lower() if test == "-iname" else value
+            return None if can_give(base, names, placed) else False
+        if test in ("-path", "-ipath", "-wholename", "-iwholename"):
+            # A `*` of a path test crosses folders, so only the end of the test is a file name.
+            end = basename(value.lower() if test.startswith("-i") else value)
+            _, star, tail = end.rpartition("*")
+            return None if can_give(star + tail, names, placed) else False
+        if test == "-type":
+            return None if set(value.split(",")) & {"f", "l"} else False
+        return None
+
+    return find.select(answer)[0]
+
+
+def find_file(args: list[str], folder: str, disk: Disk, names: Names) -> str | None:
+    find = find_expression.parse(args)
+    roots = on_disk(list(find.roots), folder)
+    # A test such as `-name '*.ts'` leaves no credential name, so no walk is needed.
+    if not roots or not find_can_give(find, names, placed=True):
+        return None
+    found = disk.find(replace(find, roots=tuple(roots)), folder)
+    # `-name '*.json'` fits a credential in a few folders only, so the limit refuses nothing.
+    disk.full = disk.full and find_can_give(find, names, placed=False)
+    return found
+
+
+def ls_file(args: list[str], folder: str, disk: Disk, names: Names) -> str | None:
+    options = [arg for arg in args if arg.startswith("-") and arg != "--"]
+    letters = {c for option in options if not option.startswith("--") for c in option[1:]}
+    dots = bool(letters & {"a", "A", "f"} or {"--all", "--almost-all"} & set(options))
+    deep = "R" in letters or "--recursive" in options
+    operands = [arg for arg in args if not arg.startswith("-")] or ["."]
+    for operand in on_disk(operands, folder):
+        path = os.path.join(folder, operand)
+        if not os.path.isdir(path):
+            if os.path.lexists(path) and disk.secret(path, True):
+                return path
+        elif not ("d" in letters or "--directory" in options):
+            found = disk.listed(path, dots, deep)
+            if found is not None:
+                return found
+    return None
+
+
+def fd_file(args: list[str], folder: str, disk: Disk, names: Names) -> str | None:
+    """`fd` lists every file below its folders. The guard reads its extensions and no pattern."""
+    at = next((k for k, arg in enumerate(args) if FD_ACTION.fullmatch(arg)), len(args))
+    args = args[:at]
+    endings = [value for option, value in pairwise(args) if option in ("-e", "--extension")]
+    if endings and not any(is_credential(f"x/x.{end}", names, True) for end in endings):
+        return None
+    dots = any(re.fullmatch(r"-[A-Za-z]*[Hu][A-Za-z]*|--hidden|--unrestricted", a) for a in args)
+    roots = [a for a in args if os.path.isdir(os.path.join(folder, a))] or ["."]
+    found = (disk.listed(os.path.join(folder, root), dots, True) for root in roots)
+    return next((path for path in found if path is not None), None)
+
+
+def git_folder(args: list[str], folder: str) -> str:
+    """The folder that the `-C` options of a git step give, from `folder`."""
+    at = 0
+    while at + 1 < len(args) and args[at].startswith("-"):
+        if args[at] == "-C":
+            folder = os.path.join(folder, args[at + 1])
+        at += 2 if args[at] in GIT_VALUE_OPTIONS else 1
+    return folder
+
+
+def git_file(args: list[str], folder: str, disk: Disk, names: Names) -> str | None:
+    """The credential file that `git ls-files` lists. Another git command lists none."""
+    if "ls-files" not in args:
+        return None
+    at = args.index("ls-files")
+    words = args[at + 1 :]
+    options = [w for w in words if LS_FILES_OPTION.fullmatch(w)]
+    specs = [w for w in words if not w.startswith("-")]
+    return disk.git_files(git_folder(args[:at], folder), options, specs)
+
+
+def pathspec_file(stage: list[Word], place: Place, names: Names) -> Match | None:
+    """The credential file that a quoted pathspec such as `'*'` picks for a git command that
+    prints file contents."""
     while stage and ASSIGNMENT.match(stage[0].text):
         stage = stage[1:]
-    if not stage:
-        return False
-    name, args = basename(stage[0].text), stage[1:]
-    if name == "ls":
-        texts = [a.text for a in args]
-        cut = texts.index("--") if "--" in texts else len(args)
-        operands = [a for a in args[:cut] if not a.text.startswith("-")] + args[cut + 1 :]
-        return not operands or any(
-            not a.open_glob and not os.path.isfile(os.path.join(cwd, a.text)) for a in operands
+    if not stage or basename(stage[0].text) != "git":
+        return None
+    args = stage[1:]
+    verb = git_subcommand(args)
+    if verb is None or args[verb].text not in GIT_CONTENT_VERBS:
+        return None
+    excludes, picks = git_pathspecs(args)
+    specs = [
+        p.text
+        for p in picks
+        if any(
+            can_match_credential(basename(form), names.glob_targets)
+            for form in pathspec_forms(p.text)
         )
-    if name == "find":
-        return not stage_patterns(stage)[1]
-    if name == "git":
-        return "ls-files" in (a.text for a in args) and not git_operands(args)
-    return name in LISTERS
-
-
-def takes_names(stage: list[Word], text: str) -> bool:
-    """True when the stage hands each line it reads to a reader as a file name."""
-    first = next((w.text for w in stage if not ASSIGNMENT.match(w.text)), "")
-    if basename(first) not in NAME_TAKERS:
-        return False
-    return first == "while" or any(
-        basename(w) in READERS for w in command_words(stage_text(text, stage))
-    )
-
-
-def runs_reader_on_each(stage: list[Word]) -> bool:
-    """True for a `find` stage whose `-exec` or `-ok` action runs a reader or a wrapper."""
-    texts = [w.text for w in stage]
-    return any(
-        t in FIND_ACTIONS and basename(after) in READERS | WRAPPERS for t, after in pairwise(texts)
-    )
-
-
-def counts(stage: list[Word]) -> bool:
-    """True when the stage prints a count or nothing in place of the names it reads."""
-    name = basename(stage[0].text)
-    return name == "wc" or (
-        name in SCRIPT_TOOLS and any(COUNT_OPTION.fullmatch(w.text) for w in stage[1:])
-    )
-
-
-def listed_names(text: str, cwd: str) -> str | None:
-    """The first listing in `text` whose file names reach a reader, or None.
-
-    A listing reaches one through a substitution whose output keeps the names, a pipe into
-    `xargs` or a `while read` loop, or a `find` action. `cat $(ls -a | grep env)` reads `.env`.
-    """
-    for body in substitution_bodies(text):
-        stages = [stage for stage, _ in pipeline_stages(body) if stage]
-        if stages and not counts(stages[-1]):
-            hit = next((s for s in stages if unbounded_listing(s, cwd)), None)
-            if hit is not None:
-                return stage_text(body, hit)
-    source: str | None = None
-    for stage, piped in pipeline_stages(text):
-        if not stage:
-            source = None
-            continue
-        if source is not None and takes_names(stage, text):
-            return source
-        if unbounded_listing(stage, cwd):
-            if runs_reader_on_each(stage):
-                return stage_text(text, stage)
-            source = source or stage_text(text, stage)
-        source = source if piped else None
+    ]
+    if not specs:
+        return None
+    texts = [a.text for a in args]
+    options = ["-co"] if "--no-index" in texts else []
+    if "--untracked" in texts:
+        options = ["-co", "--exclude-standard"]
+    for folder in place.folders:
+        path = names.disk().git_files(
+            git_folder(texts, folder), options, [*specs, *(e.text for e in excludes)]
+        )
+        if path is not None:
+            return Match(specs[0], path)
     return None
 
 
@@ -2313,20 +1998,11 @@ def command_forms(command: str) -> list[str]:
     scanned. Either form counts.
     """
     scanned = IFS.sub(" ", scanned_text(command))
-    return [scanned, decode_ansi_c(scanned)]
+    return list(dict.fromkeys([scanned, decode_ansi_c(scanned)]))
 
 
-def listing_read(command: str, cwd: str) -> str | None:
-    """The listing whose file names a reader of `command` reads, or None."""
-    forms = command_forms(command)
-    if all(reader_in(text) is None for text in forms):
-        return None
-    hits = (listed_names(without_bodies(text), cwd) for text in forms)
-    return next((hit for hit in hits if hit is not None), None)
-
-
-def secret_read(command: str, cwd: str, names: Names) -> str | None:
-    """The credential path that a reader of `command` reads, or None."""
+def refusal(command: str, cwd: str, names: Names) -> str | None:
+    """Why `command` is refused, or None when no reader of it reads a credential file."""
     forms = command_forms(command)
     if all(reader_in(text) is None for text in forms):
         return None
@@ -2338,21 +2014,58 @@ def secret_read(command: str, cwd: str, names: Names) -> str | None:
         or re.search(r"chdir|--git-dir|--work-tree", text)
         for text in forms
     )
-    # The glob scan and the dotglob test skip a heredoc body that bash does not expand.
-    bodiless = [without_bodies(text) for text in forms]
+    bare = [without_messages(text) for text in forms]
     dotglob = any(
         DOTGLOB.search(text)
         or DOTGLOB.search(remove_quotes(text))
         or "." in command_words(text)
         or runs_dotglob_shell(text)
-        for text in bodiless
+        for text in bare
     )
-    for text, bare in zip(forms, bodiless, strict=True):
-        globbed, picks = without_patterns(bare, names)
-        named = blanked(text, command_blanks(text, names).named)
-        secret = names_a_secret(text, named, cwd, keys_by_name, names, globbed, picks, dotglob)
-        if secret is not None:
-            return secret
+    start = Place.start(cwd)
+    lines: list[list[Line]] = []
+    for text, without in zip(forms, bare, strict=True):
+        found = list(command_lines(text, start))
+        name = first_name(text, found, cwd, keys_by_name, names)
+        if name is not None:
+            return name_reason(name, names)
+        globbed, picks = without_patterns(without, names)
+        family = family_glob(globbed, picks, names, dotglob)
+        if family is not None:
+            return name_reason(family, names)
+        lines.append(found if without == text else list(command_lines(without, start)))
+    return disk_reason(lines, cwd, names, dotglob)
+
+
+def first_name(
+    text: str, lines: list[Line], cwd: str, keys_by_name: bool, names: Names
+) -> str | None:
+    """The first credential name of `text`: in a command line, then in its program text."""
+    scanned = blanked(text, command_blanks(text, names).named)
+    programs = program_spans(lines)
+    name = named_secret(blanked(scanned, programs), [cwd], keys_by_name, names)
+    if name is not None:
+        return name
+    folders = [f for line in lines for c in line.flow.commands for f in c.place.folders]
+    folders = list(dict.fromkeys([cwd, *folders]))
+    # A program that changes its own folder can read a key by its bare name.
+    texts = (scanned[start:end] for start, end in programs)
+    found = (named_secret(t, folders, "chdir" in t, names, program=True) for t in texts)
+    return next((name for name in found if name is not None), None)
+
+
+def disk_reason(forms: list[list[Line]], cwd: str, names: Names, dotglob: bool) -> str | None:
+    """Why a glob or a listing of the command lines is refused, after a look at the disk."""
+    disk = names.disk()
+    for lines in forms:
+        for k, line in enumerate(lines):
+            found = glob_match(line, k == 0, names, disk, dotglob)
+            if found is not None:
+                return match_reason(found, cwd, names)
+        for line in lines:
+            found = listing_match(line, names)
+            if found is not None:
+                return listing_reason(found, cwd, names)
     return None
 
 

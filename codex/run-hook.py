@@ -31,8 +31,8 @@ from agent_harness.install.plan import ENGINE_DIR, LOCK_FILE, interpreter_for  #
 
 # What the adapter adds to the reason of an ask that it turns into a deny.
 ASK_UNDER_CODEX = (
-    " Codex does not confirm a hook ask, so the Codex adapter denies the command. To see the"
-    " value, the user runs the reveal themselves, or confirms it in Claude Code."
+    " Codex does not confirm a hook ask, so the Codex adapter denies the command. The user runs"
+    " it themselves, or confirms it in Claude Code."
 )
 
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)

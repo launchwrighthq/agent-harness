@@ -3,7 +3,7 @@
 A worktree of a repository goes in `<main checkout>/.claude/worktrees/<name>`, on a new branch
 with the same name (`.claude/rules/lw/git-workflow.md`). `add` makes one from the base branch, or
 from `--from <ref>`, records the agent session that made it, and prints its path. `remove`
-removes a clean worktree of this repository and keeps its branch. `claim` records this session as
+removes a worktree that would lose no work, but not its branch. `claim` makes this session
 the owner of a worktree that has none. None takes a path, so none can reach another folder.
 
 A spec folder of the main checkout can sit in a nested repository that the project ignores. `add`
@@ -19,7 +19,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from agent_harness import HarnessError, config
+from agent_harness import HarnessError, config, lost_work
 from agent_harness.spec import layout, repos
 
 WORKTREES = Path(".claude") / "worktrees"
@@ -135,8 +135,34 @@ def _worktrees(root: Path) -> list[Path]:
     return [Path(line[len(prefix) :]) for line in listing.splitlines() if line.startswith(prefix)]
 
 
+def live_owner(root: Path, folder: Path) -> tuple[str, float, float] | None:
+    """The other session that owns the worktree `folder` and is still live, with the hours since
+    its last transcript line and the hours that end it. None when there is no such session.
+
+    A session is live as the worktree sweep reads it: it wrote its transcript inside the stale
+    window. The window is the one of the sweep, or `branches.staleHours` while the sweep is off.
+    """
+    # The sweep imports OWNER from this module.
+    from agent_harness.work import branches, sweep
+    from agent_harness.work.branch_model import HOUR_MS
+    from agent_harness.work.branch_procs import now_ms
+
+    session = sweep.owner_session(str(owner_file(folder).parent))
+    if session is None or session == session_id():
+        return None
+    cfg = config.load(root)
+    hours = sweep.settings(cfg).stale_hours or float(str(cfg.get("branches.staleHours")))
+    written = sweep.session_written(str(branches.PROJECTS_ROOT), session)
+    idle = (now_ms() - written) / HOUR_MS
+    return (session, idle, hours) if written > 0 and idle < hours else None
+
+
 def remove(cwd: Path, name: str) -> tuple[Path, str]:
-    """Remove the clean worktree `<main>/.claude/worktrees/<name>`. Returns it and its branch."""
+    """Remove the worktree `<main>/.claude/worktrees/<name>`. Returns it and its branch.
+
+    Another live session that owns it, a changed tracked file and a commit that only the worktree
+    or one of its submodules holds stop it. An untracked file does not.
+    """
     check_name(name)
     root = main_checkout(cwd)
     folder = root / WORKTREES / name
@@ -147,14 +173,17 @@ def remove(cwd: Path, name: str) -> tuple[Path, str]:
             f"this command runs inside it ({cwd}). Run it from the main checkout or another "
             "worktree."
         )
-    changed = _must(folder, "status", "--porcelain", "--untracked-files=all").splitlines()
-    if changed:
+    if owner := live_owner(root, folder):
+        session, idle, hours = owner
         raise HarnessError(
-            f"{folder} holds {len(changed)} changed or untracked files. Commit or remove them "
-            "first; ah worktree remove never discards work."
+            f"{folder} belongs to the session {session}, which is still live: it last wrote "
+            f"{idle:.1f} hours ago, and it counts as live for {hours:g} hours after that. Leave "
+            "the worktree to it, or remove it after that time."
         )
+    if lost := lost_work.worktree_loss(folder, f"`ah worktree remove {name}`"):
+        raise HarnessError(lost)
     branch = _must(folder, "branch", "--show-current") or "(detached)"
-    _must(root, "worktree", "remove", str(folder))
+    _must(root, "worktree", "remove", "--force", str(folder))
     return folder, branch
 
 
@@ -167,7 +196,7 @@ def main(argv: list[str]) -> int:
     made = sub.add_parser("add", help="add <name> on a new branch <name>, and print its path")
     made.add_argument("name")
     made.add_argument("--from", dest="ref", help="the start point (default: harness.baseBranch)")
-    gone = sub.add_parser("remove", help="remove the clean worktree <name>; its branch stays")
+    gone = sub.add_parser("remove", help="remove the worktree <name>; its branch stays")
     gone.add_argument("name")
     owned = sub.add_parser("claim", help="record this session as the owner of the worktree <name>")
     owned.add_argument("name")

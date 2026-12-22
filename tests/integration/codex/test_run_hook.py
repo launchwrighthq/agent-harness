@@ -167,8 +167,7 @@ def test_turns_an_ask_into_a_deny_that_keeps_the_reason(repo: Path, package: Pat
     assert decision(done) == "deny"
     assert output["permissionDecisionReason"] == (
         f"{REVEAL_REASON} Codex does not confirm a hook ask, so the Codex adapter denies the"
-        " command. To see the value, the user runs the reveal themselves, or confirms it in"
-        " Claude Code."
+        " command. The user runs it themselves, or confirms it in Claude Code."
     )
 
 

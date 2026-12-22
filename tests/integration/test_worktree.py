@@ -3,11 +3,13 @@
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
 
 import notes_repo
+import submodule
 
 PACKAGE = Path(__file__).resolve().parents[2]
 LAUNCHER = PACKAGE / "bin" / "ah"
@@ -31,11 +33,15 @@ def git(root: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def run_ah(cwd: Path, *args: str, session: str | None = None) -> subprocess.CompletedProcess[str]:
+def run_ah(
+    cwd: Path, *args: str, session: str | None = None, home: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     skip = ("AH_HANDED_OVER", "AH_ROOT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
     env = {k: v for k, v in os.environ.items() if k not in skip}
     if session is not None:
         env["CLAUDE_CODE_SESSION_ID"] = session
+    if home is not None:
+        env["HOME"] = str(home)
     return subprocess.run(
         [sys.executable, str(LAUNCHER), "worktree", *args],
         cwd=cwd,
@@ -121,11 +127,93 @@ def test_removes_a_clean_worktree_and_keeps_its_branch(tmp_path: Path) -> None:
     assert git(repo, "branch", "--list", "done-a") == "done-a"
 
 
+def test_removes_a_worktree_that_holds_only_untracked_files(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    run_ah(repo, "add", "scratch")
+    tree = repo / ".claude" / "worktrees" / "scratch"
+    (tree / "notes.txt").write_text("scratch\n", encoding="utf-8")
+
+    done = run_ah(repo, "remove", "scratch")
+
+    assert done.returncode == 0, done.stderr
+    assert not tree.exists()
+
+
+def test_refuses_to_remove_a_worktree_whose_detached_head_alone_holds_a_commit(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    run_ah(repo, "add", "loose")
+    tree = repo / ".claude" / "worktrees" / "loose"
+    git(tree, "switch", "--quiet", "--detach")
+    git(tree, "commit", "--quiet", "--allow-empty", "-m", "only here")
+
+    done = run_ah(repo, "remove", "loose")
+
+    assert done.returncode == 1
+    assert "only here" in done.stderr
+    assert tree.is_dir()
+
+
+def test_removes_the_worktree_of_another_session_only_after_that_session_ended(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path)
+    home = tmp_path / "home"
+    transcript = home / ".claude" / "projects" / "any" / "session-b.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text("{}\n", encoding="utf-8")
+    for name in ("theirs", "own"):
+        run_ah(repo, "add", name, session="session-b")
+    tree = repo / ".claude" / "worktrees" / "theirs"
+    (tree / "notes.txt").write_text("scratch\n", encoding="utf-8")
+
+    live = run_ah(repo, "remove", "theirs", session="session-a", home=home)
+    nobody = run_ah(repo, "remove", "theirs", home=home)
+    own = run_ah(repo, "remove", "own", session="session-b", home=home)
+    kept = tree.is_dir()
+    two_days_ago = time.time() - 48 * 3600
+    os.utime(transcript, (two_days_ago, two_days_ago))
+    ended = run_ah(repo, "remove", "theirs", session="session-a", home=home)
+
+    assert (live.returncode, nobody.returncode, kept) == (1, 1, True)
+    assert "belongs to the session session-b, which is still live" in live.stderr
+    assert own.returncode == 0, own.stderr
+    assert ended.returncode == 0, ended.stderr
+    assert not tree.exists()
+
+
+def test_refuses_to_remove_a_worktree_whose_submodule_would_lose_work(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    run_ah(repo, "add", "w")
+    tree = repo / ".claude" / "worktrees" / "w"
+    mod = submodule.add(tree, tmp_path)
+    git(repo, "config", "submodule.mod.ignore", "all")
+    (mod / "f.txt").write_text("two\n", encoding="utf-8")
+
+    changed = run_ah(repo, "remove", "w")
+    git(mod, "commit", "--quiet", "-am", "only here")
+    committed = run_ah(repo, "remove", "w")
+    git(mod, "update-ref", "refs/remotes/origin/sent", "HEAD")
+    moved = run_ah(repo, "remove", "w")
+    git(tree, "add", "--force", "mod")
+    git(tree, "commit", "--quiet", "-m", "move mod")
+    sent = run_ah(repo, "remove", "w")
+
+    assert (changed.returncode, committed.returncode, moved.returncode) == (1, 1, 1)
+    assert "of the submodule `mod`: f.txt" in changed.stderr
+    assert "1 commit(s) of the submodule `mod`" in committed.stderr
+    assert "only here" in committed.stderr
+    assert "1 tracked file(s): mod." in moved.stderr
+    assert sent.returncode == 0, sent.stderr
+    assert not tree.exists()
+
+
 def test_refuses_to_remove_a_dirty_or_unknown_worktree_or_the_current_one(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     run_ah(repo, "add", "dirty")
     tree = repo / ".claude" / "worktrees" / "dirty"
-    (tree / "notes.txt").write_text("work\n", encoding="utf-8")
+    (tree / ".gitignore").write_text("work\n", encoding="utf-8")
     run_ah(repo, "add", "here")
     here = repo / ".claude" / "worktrees" / "here"
 
@@ -134,7 +222,7 @@ def test_refuses_to_remove_a_dirty_or_unknown_worktree_or_the_current_one(tmp_pa
     current = run_ah(here, "remove", "here")
 
     assert dirty.returncode == 1
-    assert f"{tree} holds 1 changed or untracked files" in dirty.stderr
+    assert "1 tracked file(s): .gitignore." in dirty.stderr
     assert tree.is_dir()
     assert unknown.returncode == 1
     assert "is no worktree of this repository" in unknown.stderr
