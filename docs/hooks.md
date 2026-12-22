@@ -91,7 +91,7 @@ guards with the defaults.
 | `envDrift.envs`, `envDrift.stores` | `env-drift` | The environments, and one `{ name, push }` per store. `{env}` in `push` is the environment. |
 | `memoryIndex` | `load-memory` | The index file, relative to the project root. |
 | `directives` | `prompt-directives` | Each prompt flag and the text it adds. |
-| `gateCommand`, `localRuns.hint`, `localRuns.dispatch` | `local-run-guard` | `gateCommand` is also the gate of `lw-land` in the mode `full`. The gate command that always passes, the hint in a refusal, and the commands that pick their runner. A dispatch command passes, except with `--target local`. |
+| `gateCommand`, `localRuns.hint`, `localRuns.dispatch` | `local-run-guard` | `gateCommand` is also the gate of `lw-land` in the mode `full`. The gate command that always passes, the hint in a refusal, and the commands that pick their runner. A dispatch command passes, except with `--local`, `--direct` or `--target local`. One that only prints its plan (`plan` or `--plan`) passes. |
 | `scratchCap.memoryMax`, `scratchCap.cpuMax` | `scratch-cap` | The caps of the cgroup. |
 | `comments.maxBlock`, `comments.longBlock`, `comments.maxShare`, `comments.shareFloor`, `comments.minLines`, `comments.maxLineLength`, `comments.headBlock`, `comments.include`, `comments.exclude`, `comments.overrides` | `comment-budget`, `ah comments` | The comment budget (below). |
 

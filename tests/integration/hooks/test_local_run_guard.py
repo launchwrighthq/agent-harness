@@ -49,7 +49,7 @@ def test_opens_local_runs_for_a_turn_that_asks_for_one(tmp_path: Path) -> None:
     assert (allowed.returncode, allowed.stdout) == (0, "")
 
 
-def test_passes_a_dispatch_command_and_refuses_it_with_the_local_target(tmp_path: Path) -> None:
+def test_passes_a_dispatch_command_and_refuses_it_with_a_local_option(tmp_path: Path) -> None:
     project = hook_project.make_project(tmp_path / "project", CONFIG)
 
     def run(command: str) -> int:
@@ -63,6 +63,11 @@ def test_passes_a_dispatch_command_and_refuses_it_with_the_local_target(tmp_path
             "ci verify",
             "npx ci test queue --target local",
             "ci verify --target=local",
+            "ci test queue --local",
+            "npx ci test --direct",
+            "ci test queue --remote",
+            "ci test plan --local",
+            "ci test queue --local --plan",
         )
     }
 
@@ -71,6 +76,11 @@ def test_passes_a_dispatch_command_and_refuses_it_with_the_local_target(tmp_path
         "ci verify": 0,
         "npx ci test queue --target local": 2,
         "ci verify --target=local": 2,
+        "ci test queue --local": 2,
+        "npx ci test --direct": 2,
+        "ci test queue --remote": 0,
+        "ci test plan --local": 0,
+        "ci test queue --local --plan": 0,
     }
 
 

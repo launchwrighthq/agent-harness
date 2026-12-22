@@ -8,8 +8,8 @@ such as pytest, vitest, tsc or `make test` in this project unless the turn is op
 `pushd` or folder option (`npm --prefix`, `uv --directory`, `make -C`) moves the folder; a linked
 worktree counts as its main checkout, and an unknown folder such as `cd "$DIR"` as this project.
 `make verify`, `npm run verify`, `harness.gateCommand` and each `harness.localRuns.dispatch`
-command pass; a dispatch command with `--target local` needs an open turn. Refusal hint:
-`harness.localRuns.hint`.
+command pass; a dispatch command with `--local`, `--direct` or `--target local` needs an open turn,
+unless it only prints its plan. Refusal hint: `harness.localRuns.hint`.
 """
 
 from __future__ import annotations
@@ -138,9 +138,13 @@ def without_dir_options(args: list[str]) -> list[str]:
     return out
 
 
-def local_target(args: list[str]) -> bool:
-    """True when the arguments hold `--target local` or `--target=local`."""
-    return "--target=local" in args or ("--target", "local") in itertools.pairwise(args)
+def local_flag(args: list[str]) -> str | None:
+    """The option that puts a dispatch command on this machine. A printed plan runs nothing."""
+    if args[:1] == ["plan"] or "--plan" in args:
+        return None
+    if "--target=local" in args or ("--target", "local") in itertools.pairwise(args):
+        return "--target local"
+    return next((flag for flag in ("--local", "--direct") if flag in args), None)
 
 
 def dispatch_of(seg: list[str]) -> list[str] | None:
@@ -163,12 +167,11 @@ def local_run(seg: list[str]) -> str | None:
     # A dispatch command picks its target from the config, unless it names the local one.
     dispatch = dispatch_of(seg)
     if dispatch is not None:
-        if local_target(seg[len(dispatch) :]):
-            return f"{' '.join(dispatch)} --target local"
-        return None
-    flag = next((i for i, a in enumerate(args[:-1]) if re.match(r"^-[a-z]*c$", a)), None)
-    if exe in SHELLS and flag is not None:
-        return blocked(args[flag + 1])
+        flag = local_flag(seg[len(dispatch) :])
+        return None if flag is None else f"{' '.join(dispatch)} {flag}"
+    script = next((i for i, a in enumerate(args[:-1]) if re.match(r"^-[a-z]*c$", a)), None)
+    if exe in SHELLS and script is not None:
+        return blocked(args[script + 1])
     if exe in RUNNERS:
         return exe
     if exe == "vite" and "build" in args:
@@ -189,12 +192,12 @@ def local_run(seg: list[str]) -> str | None:
         hit = [t for t in make_targets(args) if t in MAKE_LOCAL]
         return f"make {hit[0]}" if hit else None
     if exe == "npm":
-        script = npm_script(args)
-        if script is None or script in {"verify", "remote"}:
+        name = npm_script(args)
+        if name is None or name in {"verify", "remote"}:
             return None
-        if script.startswith("exec:"):
-            return local_run([script[5:]])
-        return f"npm run {script}" if NPM_LOCAL.match(script) else None
+        if name.startswith("exec:"):
+            return local_run([name[5:]])
+        return f"npm run {name}" if NPM_LOCAL.match(name) else None
     return None
 
 
