@@ -1,10 +1,13 @@
 # Secrets
 
 - **Never read a credential file.** That is every `.env*` except a `.example`, a key, a
-  certificate, a session file, `.netrc`, `.git-credentials`, and each file that
+  certificate, a session file, `.netrc`, `.git-credentials`, `~/.npmrc`, `~/.aws/credentials`,
+  `~/.config/gh/hosts.yml`, and each file that
   `.agents/harness.toml` names in `harness.guardedFiles` and `harness.secretFiles`. The
   `deny-env-reads` and `bash-read-guard` hooks refuse the common forms. They are accident guards,
   not a sandbox, so do not look for a way around them.
+- **A refusal of a harmless command is a guard fault.** Use another tool or a simpler command, and
+  tell the user that the guard was wrong. Never use a script to reach the refused file.
 - **Read and change an env file only with the env engine:**
   `python3 .claude/agent-harness/bin/ah env <subcommand>`, or `harness.envCommand` of the config.
   Run it alone: the hooks refuse it with a pipe, `;`, `&`, `$`, `<`, `>`, a newline, a double

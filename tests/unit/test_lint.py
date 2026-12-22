@@ -3,7 +3,14 @@ from pathlib import Path
 import pytest
 
 from agent_harness import lint
-from agent_harness.lint import lint_paths, lint_text
+from agent_harness.lint import (
+    BANNED_FILLERS,
+    BANNED_PATTERNS,
+    BANNED_WORDS,
+    lint_paths,
+    lint_text,
+    word_list,
+)
 
 DASH = "—"
 
@@ -105,3 +112,34 @@ def test_reports_a_python_file_that_does_not_parse_and_still_reads_its_hash_comm
     findings = lint_text("a.py", "def f(:\n    pass  # utilize\n")
 
     assert [(f.line, f.rule) for f in findings] == [(1, "parse-error"), (2, "banned-word")]
+
+
+def test_the_word_list_holds_every_word_and_filler_that_the_check_finds() -> None:
+    lines = word_list().splitlines()
+
+    for word in BANNED_WORDS:
+        assert any(line == f"  {word}" or line.startswith(f"  {word} (") for line in lines), word
+    for filler in BANNED_FILLERS:
+        assert f"  {filler}" in lines
+        assert found("a.md", f"So {filler} it runs.") == ["1:4 banned-filler"]
+    for pattern in BANNED_PATTERNS:
+        assert any(line.startswith(f"  {pattern.name}: ") for line in lines)
+
+
+def test_prints_the_word_list_of_the_project(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".agents").mkdir()
+    (tmp_path / ".agents" / "harness.toml").write_text(
+        '[harness.lint]\nwords = ["seamless"]\nallow = ["robust"]\n'
+    )
+    monkeypatch.setenv("AH_ROOT", str(tmp_path))
+
+    assert lint.main(["--words"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert "  seamless" in printed
+    assert "  delve" in printed
+    assert "  robust" not in printed
+
+    assert lint.main(["--words", "docs"]) == 2
+    assert "ah lint --words" in capsys.readouterr().err

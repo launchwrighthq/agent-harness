@@ -14,14 +14,13 @@
 - **A new subsystem or a contract change starts with a spec.** Write the spec, or revise the one
   that covers the contract, before the code.
 
-## Ask before an uncertain change
+## Act or ask
 
-- **Ask one focused question** when you are not sure what the user wants, or how far a change
-  reaches.
-- **Always confirm first** an action that is hard to undo or that reaches outside: a production
-  write, restart or deploy, a delete, a force push, or data sent to an outside service.
+- **On work that is easy to undo, take the most reasonable reading and say which one.** Then go on.
+- **Ask before a step that is hard to undo or that reaches outside:** a production write, restart or
+  deploy, a delete, a force push, or data sent to an outside service. Ask one focused question. A
+  request of the user that names the step is the approval.
 - **An approval is for one context.** In a new context, confirm again.
-- **When you continue on a default, say which default you took and why.**
 - **Only the user defers a spec requirement.** Build it, or quote the words of the user that
   defer it. A requirement you cannot build is `blocked`, with its ID and one question. Build the
   rest.

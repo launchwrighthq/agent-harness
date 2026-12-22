@@ -12,14 +12,16 @@ its evidence or its successor path on the status line. The renderer refuses any 
 
 `specs.kinds` can give a spec folder the kind `qa`, for example `docs/qa/`. That folder holds
 disposable QA reports, rendered by the same renderer with the QA REPORT badge. A QA report takes
-`untested` or `tested`, and no other status. It is never archived: delete a report that is done.
+`untested` or `tested`, and no other status, and needs no Done means table. It is never archived:
+delete a report that is done.
 The audit and the reconcile commands leave the folder out. Keep the folder out of git when the
 reports are scratch notes.
 
 A spec folder can sit in a nested git repository inside the project, such as `private/specs`.
-Commit a spec there in that repository, on its own branch, with no worktree. A worktree reaches
-the folder through a link at the same path. A public clone without that repository has no such
-spec folder, and the spec tools say so.
+Commit a spec there in that repository, on its own branch, with no worktree:
+`git -C private add <path>`, then `git -C private commit`. A worktree reaches the folder through a
+link at the same path, so stage named files only. A public clone without that repository has no
+such spec folder, and `ah spec check` prints `no spec folder on disk: <folder>`.
 
 Start a new specification from `.claude/skills/lw-spec-write/skeleton.md` and keep its sections
 in order: numbered subsections, an Exclusions list, a Decisions table (`ID | Decision | Why |
@@ -64,7 +66,7 @@ The Launchwright dialect adds two forms. A fence whose first word names a block 
 kind: `telegram` for a bot chat, `device` for a layout from `assets/` in device frames. An inline
 mark such as `:kbd[Ctrl+C]` or `:badge[beta]{tone="warn"}` renders inside a sentence. Every code
 block gets a copy button, and a known language gets colours too. Adjacent fences with a `[Label]`
-form one group with tabs. Section 6 of `.claude/skills/lw-spec-write/SKILL.md` gives each form.
+form one group with tabs. `.claude/skills/lw-spec-write/dialect.md` gives each form.
 
 `ah spec compat --all` compares each old spec under the v0.8.4 parser and the current engine. A
 lost word or a refusal is a finding, and the command exits 1. A changed construct count is a

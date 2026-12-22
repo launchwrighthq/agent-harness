@@ -17,6 +17,7 @@ a fact in `.agents/harness.toml`, never in an installed file.
 | `ah lint <path ...>` | Prints `file:line:col rule message` for each banned word, banned filler or em dash in Markdown, in code comments and in Python docstrings. Exits 1 on a finding. |
 | `ah lint --changed` | Runs every lint rule, the spec references of `lint.commentPatterns` and the history of `lint.historyPatterns` included, on the lines that are new or changed since the base branch. The files are the tracked files that differ from the commit where HEAD left the base branch, and the untracked files. Exits 1 on a finding. |
 | `ah lint --refs <path ...>` | Prints each spec reference and each history phrase in the comments and docstrings of the named files and folders, on every line. A sweep before a cleanup. Exits 1 on a finding. |
+| `ah lint --words` | Prints the banned words, fillers and patterns of this project, with `lint.words` and `lint.allow` applied. |
 
 Run the launcher with `python3`: `python3 agent-harness/bin/ah install` from a source tree, or
 `python3 .claude/agent-harness/bin/ah check` in an installed project. `--from` installs from
@@ -174,11 +175,11 @@ Code also loads each project rule: a `.md` file under `.claude/rules/` outside `
 lists those too, and then gives a subtotal for each group:
 
 ```
-.claude/rules/lw/anti-slop.md 82 lines 4790 chars
-harness rules: 1 files 82 lines 4790 chars
+.claude/rules/lw/anti-slop.md 41 lines 2198 chars
+harness rules: 1 files 41 lines 2198 chars
 .claude/rules/house.md 12 lines 640 chars
 project rules: 1 files 12 lines 640 chars
-total 94 lines 5430 chars
+total 53 lines 2838 chars
 ```
 
 A project with no rule of its own gets no subtotal lines.
@@ -323,7 +324,8 @@ The adapter maps the payload as follows:
 A `deny` or a `block` of a hook passes through at once. Else the first `ask` becomes a `deny`,
 and else the adapter joins every `additionalContext`. Nothing shows that Codex honors the
 PreToolUse `ask` decision. So the adapter turns an `ask` into a `deny` that keeps the reason of
-the hook. The reason adds that the user runs the reveal themselves, or confirms it in Claude Code.
+the hook. The reason adds that the user runs the command themselves, or confirms it in Claude
+Code.
 
 Each hook has one entry per event in both registries. The package manifest comes first, then the
 extra manifests by name, each in the order it declares. The order does not depend on the order of
@@ -485,7 +487,8 @@ with `git` in the client column, and they count in the last line
 install. Its install check skips `core.hooksPath` and `harness.globalHooks`, as
 `ah check --no-git-config` does. The `global-hooks` runs show as skipped, with the detail
 `skipped: --no-git-config`. Every other fixture run is the same, and the last line counts only
-the runs that ran. Another argument exits 2 with the usage line.
+the runs that ran. Another argument exits 2 with the usage line. The CI workflow of agent-harness
+installs the package into an empty repository and runs this command there.
 
 ## The global install
 

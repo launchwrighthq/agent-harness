@@ -41,6 +41,10 @@ partial digest cannot prove that a spec is done.
 
 ## 2. One reviewer per spec
 
+Read `ah config get harness.verifySkill`. When it names a skill, find the newest report of that
+skill for this work, and put both on the App check line of the prompt. Do not run the skill from
+here: with no report, write `<skill>, no report`. When the key is empty, write `none`.
+
 Start one fresh reviewer per spec. In Claude Code, the Agent description is
 `spec-audit <stem>`: the Stop hook accepts an audit only from an agent whose description starts
 with `spec-audit`, and `record` finds that agent's file by the stem. Give the reviewer this prompt,
@@ -54,6 +58,7 @@ Stem: <stem>
 Level: <built, merged, pushed, deployed or proven; merged when no goal names one>
 Branch: <at level built, the branch that holds the work; else none>
 Rows: <for a partial pass, the IDs of --rows, such as R3,R7; else all>
+App check: <the skill of harness.verifySkill and the absolute path of its report; else none>
 Digest:
 <this spec's part of the digest, pasted whole, with its Base line>
 
@@ -89,19 +94,24 @@ Rules:
    evidence cites lines, such as "src/run.py:88-120". A path without lines covers the whole
    file. Cite each file the behavior goes through, the route table and the config included.
    A later move of the base branch reopens the row only when it changes a cited line or file.
-10. Find the material gaps together in the first pass, one finding per root cause. On a later
+10. When App check names a skill, read its report and open the screenshots, videos, traces or
+    output that it names. Judge what they show, not what the report claims. A row that describes
+    something a user sees, with no evidence from the running app, is `partly`. Its evidence
+    says which app check is missing. Name the report and the file you opened in "evidence", never
+    in "paths". When App check is none, this rule changes no state.
+11. Find the material gaps together in the first pass, one finding per root cause. On a later
     pass, check the fixes and their direct regressions only. Do not start a new broad hunt for
     edge cases, and do not raise the bar for acceptance. Judge the commit of the Base line. A
     move of the base branch during the review needs no second check: the Stop hook judges the
     move from that commit.
-11. When Rows names IDs, judge only those rows and write only them in the rows file. Otherwise
+12. When Rows names IDs, judge only those rows and write only them in the rows file. Otherwise
     write one row for each Done means ID. Every row names its evidence. `record` refuses an
     empty rows file, a row with empty evidence, a done row without paths, a path that is no
     file at the Base commit, and a Done means ID with no row.
-12. Run record yourself, so your own agent file backs the audit. <Base commit> is the commit of
+13. Run record yourself, so your own agent file backs the audit. <Base commit> is the commit of
     the Base line. For a partial pass, add --update <Rows>:
     python3 .claude/agent-harness/bin/ah spec audit record <stem> --rows .claude/state/rows/spec-audit-<stem>.json --level <level> --read <Base commit>
-13. Return the table that record prints, as it is, and nothing else.
+14. Return the table that record prints, as it is, and nothing else.
 ```
 
 `record --update R3,R7` replaces only those rows of the saved audit. Every other row keeps its
@@ -120,7 +130,7 @@ ah spec audit digest <spec> --rows R3,R7
 
 Under its table, the digest names the lines and files that a move changed of each row. An ID may
 name an amendment row that only the saved audit holds, such as `A1`. Give the reviewer the same
-prompt with `Rows: R3,R7` and that digest. Rule 10 applies: the
+prompt with `Rows: R3,R7` and that digest. Rule 11 applies: the
 reviewer checks the change and its direct regressions, with no new broad hunt. The reviewer
 records with `--update R3,R7`. A row that the pass reopens gives the ordinary `open` verdict.
 
@@ -189,6 +199,7 @@ the user waives a finding. To dispute one, write the reason per finding ID to a 
 | Searching only the identifier the spec names | Search for the concept. A deliverable can ship under another name. |
 | Recording without `--read` | Pass the commit of the Base line. Without it, the audit claims a base head that the reviewer never read. |
 | A done row with no `paths`, or with fewer files than its evidence read | List each file the evidence read, with line ranges, at the Base commit. |
+| Closing a visible row from the code alone, when the project names a verify skill | Ask for evidence from the running app. Without it, the row is `partly`. |
 | A full audit after a `rows-touched` hold | Run the partial pass: `digest --rows`, then `record --update`. |
 | The main agent writes the rows or runs `record` | The reviewer runs `record`, or the Stop hook refuses the audit. |
 | Skipping a later chat message because the spec did not change | A message that changed the scope is an `A` row. |

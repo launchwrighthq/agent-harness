@@ -1,6 +1,6 @@
 ---
 name: lw-goal-spec
-description: Use when the user types /lw-goal-spec, or asks to implement a spec until it is fully done, to keep working until the spec is built, or not to stop until it is implemented. Also when the user asks for Codex to review or approve that work. Builds in a git worktree with an agent workflow, also when the user does not say so. Not for writing a spec or only reporting its status.
+description: Use when the user types /lw-goal-spec, or asks to implement a spec until it is fully done, to keep working until the spec is built, or not to stop until it is implemented. Also when the user asks for Codex to review or approve that work. Builds in a git worktree, also when the user does not say so. Not for writing a spec or only reporting its status.
 ---
 
 # Build a spec to done
@@ -9,9 +9,8 @@ description: Use when the user types /lw-goal-spec, or asks to implement a spec 
 `python3 ~/.claude/agent-harness/bin/ah`.
 
 A goal that ends when the saved spec audit shows zero open rows, and parks when it cannot get
-there. The `goal-spec` Stop hook reads the audit, git and the transcript records: the tool calls
-since its last hold, and the last reply when a row waits on the operator. It takes no instruction
-from the chat. In Codex, read `.claude/rules/lw/codex.md` first.
+there. The `goal-spec` Stop hook takes no instruction from the chat. In Codex, read
+`.claude/rules/lw/codex.md` first.
 
 ## 1. Read the facts
 
@@ -19,9 +18,11 @@ from the chat. In Codex, read `.claude/rules/lw/codex.md` first.
 ah config get harness.baseBranch
 ah config get harness.gateCommand
 ah config get harness.landCommand
+ah config get harness.verifySkill
 ```
 
 An empty gate command means the repository has none. Ask the user for the gate before you build.
+An empty verify skill means the project names no check of its running app.
 
 ## 2. Start
 
@@ -49,80 +50,38 @@ again, run `ah spec goal start` with the same specs and level: it restarts a par
 
 ## 3. What the Stop hook does
 
-At each turn end the hook judges the goal against the local base branch:
-
-| Verdict | Turn |
-|---|---|
-| `no-audit` | Held: no saved audit. Run `/lw-spec-audit`. |
-| `stale-audit` | Held: no row waits, and the whole audit needs a fresh pass. The spec has a newer commit, the base branch moved more than `specs.carryMaxCommits` commits since a row was read, or git cannot find a read commit. Run `/lw-spec-audit`. |
-| `rows-touched` | Held: a move of the base branch changed a line or a file that a `done` row cites. The hold names each row and the files that touched it. Run the partial pass `/lw-spec-audit <spec> --rows <IDs>`. |
-| `unauthored-audit` | Held: no `spec-audit` reviewer file backs the rows. A fresh reviewer audits again. |
-| `open` | Held: rows at or below the goal level are `partly`, `missing`, `branch-only` or `uncommitted`. Build, land, audit. A stale audit with such rows gives `open` with the note "the audit read an older base commit". |
-| `review-owed`, `review-unverified`, `review-rejected` | Held, with `--codex` only. See section 7. |
-| `review-capped` | Ends: five Codex passes. Report the open findings. |
-| `push-owed` | Held, at level `pushed` only: origin lacks the base branch. Push it. |
-| `blocked-unasked` | Held: rows are `blocked`, or open at a level above the goal level. Those rows wait on the operator. End the turn with one question that names each of their IDs. |
-| `blocked-asked` | Ends: the last message names every waiting ID. The goal parks as `waits-on-operator`. |
-| `agents-running` | Ends: agents or background jobs still run, and their notifications wake the session. |
-| `met` | Ends: every row is closed. The goal is finished. |
-
-A move of the base branch that changes no line and no file that a `done` row cites keeps the audit
-fresh. The hook judges the rows as they are and holds no turn for the move. `ah spec goal status`
-prints `audit: carried from <read> to <head>, <n> commits, no row touched`, or the touched rows.
-
-The waiting set of a verdict is its open IDs, its blocked IDs, the touched rows, the open rows above
-the goal level and the open Codex findings. Progress is a waiting set that is a strict subset of the smallest set
-seen. A `rows-touched` set that is no subset of that set becomes the smallest set, with no refill,
-so a partial pass that closes some touched rows is progress. Commits of other sessions and a moved
-base branch are no progress. A verdict that names
-the next step and no rows (`stale-audit`, `review-owed`, `review-unverified`, `push-owed`) is never
-progress and spends a budget of its own.
-
-Each waiting set has a budget of 8 work holds. A hold is a work hold when the session made a tool
-call since the last hold. A stop with no tool call since the last hold spends the rest of the
-budget. When the budget is spent, the hook holds once for a plain report: name each waiting ID and
-what blocks it. The next stop parks the goal as `no-progress`.
-
-A goal also parks as `hold-cap` after 30 holds in total. It parks as `idle` 48 hours after its
-start or its last progress. A parked goal holds no turn. The hook still judges it at each stop and
-prints nothing. It wakes to `active` with a fresh budget when an audit shows a strict subset of the
-waiting set at parking, or of the smallest set seen. A goal file with the old status `stuck`
-reads as parked for `no-progress`.
-
-The idle check reads the hold records of a Claude Code transcript. A Codex session has none, so
-there each stop counts as work, and only the budget and the cap end the loop.
-
-`ah spec goal status` prints the parked reason, the holds spent on the current waiting set, the
-holds in total and the time of the last progress.
+At each turn end the hook judges the goal against the local base branch. A held turn names the
+verdict and the waiting rows. [verdicts.md](verdicts.md) gives the step for each verdict, the
+budgets, and what parks and wakes a goal. Read it at the first hold, and before you explain a
+parked goal.
 
 ## 4. The user's stop wins
 
-The hook reads no chat. When the user says to stop, pause or drop the goal, run
+When the user says to stop, pause or drop the goal, run
 `ah spec goal clear --session <session-id>` at once, then stop. Never use the goal to override an
 explicit stop of the user or a higher-priority budget rule.
 
 ## 5. Build
 
-A bare `/lw-goal-spec` builds this way too. The user does not need to ask for a worktree or a
-workflow.
-
 1. Work in a git worktree at `.claude/worktrees/<name>`, from the local base branch:
    `ah worktree add <name> --from <base branch>`.
-2. In Claude Code, build with an agent workflow. Load the `workflow-authoring` skill, then call
-   the `Workflow` tool with a script. This skill is the user's opt-in to the workflow. Keep the
-   workflow size guideline of the session. In Codex, start one subagent per task.
-3. Each agent brief names the worktree path, the requirement IDs it covers and the IDs it
-   leaves out. The IDs are for the agent, not for the code: a brief never asks for an ID, a
-   spec section or a date in a code comment. A gap that the spec keeps open gets one
+2. Build in this session. Use an agent workflow only when the spec splits into parts that own
+   separate files, test files included. Then load the `workflow-authoring` skill and call the
+   `Workflow` tool with a script. This skill is the user's opt-in to it. Keep the workflow size
+   guideline of the session. In Codex, start one subagent per part.
+3. An agent brief names the worktree path, the requirement IDs it covers and the IDs it leaves
+   out. Agents commit nothing. The orchestrator commits by path.
+4. A code comment holds no ID, spec section or date. A gap that the spec keeps open gets one
    `lw-gap <ID>: <removal condition>` line. Run `ah lint --changed` before each commit.
-4. Agents own disjoint files, test files included. Agents commit nothing. The orchestrator
-   commits by path.
 5. The gate command is the gate. Nothing is done before it is green.
-6. Never `git stash`. Never `git add -A`.
-7. Consider every wiring row of the spec: env examples, infrastructure, migrations, docs, the CLI
+6. Consider every wiring row of the spec: env examples, infrastructure, migrations, docs, the CLI
    and the console, and the rows of `<adapterDir>/spec-write/` when it exists. Add a row for each
    one that applies.
-8. Land with the land command at level `merged` or higher.
+7. Run `/code-review` once on the branch before the landing, and fix each Important finding. In
+   Codex, give the diff and `REVIEW.md` to one fresh reviewer.
+8. When a row describes something that a user sees, run the verify skill, if one is named. Keep
+   its report where the landing does not delete it, and give its absolute path to the audit.
+9. Land with the land command at level `merged` or higher.
 
 ## 6. A requirement you cannot build
 
@@ -149,8 +108,9 @@ zero open rows and before a push or a blocked question.
 ## 8. Before the turn that finishes the goal
 
 Run `/lw-spec-audit <spec>`. The Stop hook reads only the saved audit, so a goal with no fresh
-audit holds the turn. After a `rows-touched` hold, the partial pass of the touched rows is enough. Do not run the built-in `/goal` at the same time: its checker reads the chat
-and refuses a question to the user.
+audit holds the turn. After a `rows-touched` hold, the partial pass of the touched rows is enough.
+Do not run the built-in `/goal` at the same time: its checker reads the chat and refuses a
+question to the user.
 
 ## 9. Final report
 

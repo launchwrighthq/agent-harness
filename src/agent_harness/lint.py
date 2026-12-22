@@ -1,6 +1,7 @@
 """`ah lint`: banned words, banned fillers and em dashes in Markdown and in code comments.
 
-`--changed` and `--refs` add the spec references and the history of `comment_refs`.
+`--changed` and `--refs` add the spec references and the history of `comment_refs`. `--words` prints
+the banned words, fillers and patterns.
 """
 
 from __future__ import annotations
@@ -61,7 +62,54 @@ BANNED_FILLERS = (
 )
 
 EM_DASH = "—"
-EM_DASH_MESSAGE = "em dash; use a period, comma, colon or parentheses"
+EM_DASH_FIX = "a period, comma, colon or parentheses"
+EM_DASH_MESSAGE = f"em dash; use {EM_DASH_FIX}"
+
+# What a reader of the word list must know about a word that is not banned in every sense.
+WORD_NOTES = {"harness": 'the verb only; a "test harness" is fine'}
+
+
+@dataclass(frozen=True)
+class ProsePattern:
+    name: str
+    example: str
+    instead: str
+
+
+# Only the em dash has a check. A person or an agent judges the others.
+BANNED_PATTERNS = (
+    ProsePattern("binary contrast", "\"It's not X, it's Y.\"", "state Y"),
+    ProsePattern("faux insight", '"What most people get wrong"', "the claim alone"),
+    ProsePattern(
+        "colon reveal", '"The detail that makes it work: a second agent."', "a plain sentence"
+    ),
+    ProsePattern(
+        "superficial analysis",
+        'a trailing "highlighting", "underscoring", "showcasing"',
+        "the real consequence",
+    ),
+    ProsePattern("puffery", '"Marks a pivotal moment", "plays a vital role"', "the fact"),
+    ProsePattern(
+        "weasel attribution", '"Experts agree", "studies show"', "the source, or no claim"
+    ),
+    ProsePattern(
+        "summary ending",
+        '"In conclusion", a last paragraph that repeats the answer',
+        "stop at the last concrete point",
+    ),
+    ProsePattern("closing kicker", "a metaphor or a mic-drop line at the end", "delete it"),
+    ProsePattern(
+        "formatting slop",
+        "emoji in headings, bold inside a sentence, a header over two sentences",
+        "plain text",
+    ),
+    ProsePattern("em dash", "U+2014, at any length", EM_DASH_FIX),
+    ProsePattern(
+        "separator sign",
+        "a middle dot (U+00B7), a bullet (U+2022) or an en dash (U+2013) between two facts",
+        'a sentence, commas with "and", or labelled fields',
+    ),
+)
 # A line carrying this marker is skipped, for a line that must quote a banned form.
 LINE_MARKER = "lw-lint-ok"
 
@@ -134,6 +182,21 @@ def _patterns(words: Iterable[str], allow: Iterable[str]) -> list[_Pattern]:
     for filler in BANNED_FILLERS:
         out.append(_Pattern("banned-filler", filler, bounded(_escape(filler))))
     return out
+
+
+def word_list(words: Sequence[str] = (), allow: Sequence[str] = ()) -> str:
+    """The banned words and fillers that the check looks for, then the banned patterns."""
+    checked = _patterns(words, allow)
+    lines = ["Banned words, in each form:"]
+    for p in checked:
+        if p.rule == "banned-word":
+            note = WORD_NOTES.get(p.name)
+            lines.append(f"  {p.name} ({note})" if note else f"  {p.name}")
+    lines += ["", "Banned fillers:"]
+    lines += [f"  {p.name}" for p in checked if p.rule == "banned-filler"]
+    lines += ["", "Banned patterns, and what to write:"]
+    lines += [f"  {p.name}: {p.example}; instead: {p.instead}" for p in BANNED_PATTERNS]
+    return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -337,12 +400,14 @@ def lint_paths(
 USAGE = """usage: ah lint <path ...>
        ah lint --changed
        ah lint --refs <path ...>
+       ah lint --words
 
 <path ...>       banned words, fillers and em dashes in Markdown, code comments and docstrings
 --changed        every rule, spec references and history included, on the lines added since
                  the base branch
 --refs <path>    spec references (harness.lint.commentPatterns) and history
-                 (harness.lint.historyPatterns) in comments, on every line"""
+                 (harness.lint.historyPatterns) in comments, on every line
+--words          print the banned words, fillers and patterns of this project"""
 
 
 def main(argv: list[str]) -> int:
@@ -351,13 +416,16 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(USAGE, file=sys.stderr if not argv else sys.stdout)
         return 2 if not argv else 0
-    changed, refs = argv[0] == "--changed", argv[0] == "--refs"
-    if (changed and len(argv) > 1) or (refs and len(argv) == 1):
+    changed, refs, listing = (argv[0] == flag for flag in ("--changed", "--refs", "--words"))
+    if ((changed or listing) and len(argv) > 1) or (refs and len(argv) == 1):
         print(USAGE, file=sys.stderr)
         return 2
     cfg = config.load()
     words = list(cfg.get("harness.lint.words"))
     allow = list(cfg.get("harness.lint.allow"))
+    if listing:
+        print(word_list(words, allow))
+        return 0
     if changed:
         findings = comment_refs.changed_findings(cfg, words)
     elif refs:
