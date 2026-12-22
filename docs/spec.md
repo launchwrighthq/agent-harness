@@ -225,7 +225,7 @@ The last line is `compat: <n> findings and <m> notes in <k> of <total> specs`. T
   finding there is a bug of the harness, and a patch release fixes it.
 - The frozen parser is `spec/compat_v084.py`. Only `ah spec compat` imports it, and
   `ah spec render` never loads it. The frozen parser and `ah spec compat` go in agent-harness
-  0.10.0.
+  0.11.0.
 
 ### The dialect
 

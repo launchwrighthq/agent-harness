@@ -6,7 +6,7 @@ this module imports no module of the current engine: it holds its own copy of ea
 The regexes copy JavaScript, as the v0.8.4 renderer did.
 """
 
-# lw-gap D3: delete this module and `ah spec compat` in agent-harness 0.10.0.
+# lw-gap D3: delete this module and `ah spec compat` in agent-harness 0.11.0.
 
 from __future__ import annotations
 

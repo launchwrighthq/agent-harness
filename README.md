@@ -38,7 +38,7 @@ never rewrites an existing file.
 
 | Section | Holds | Details |
 |---|---|---|
-| `[harness]` | The base branch, the gate, test, land and env commands, guarded files, workspace rules, prompt directives, resource caps, extra banned words, the comment budget. | [docs/hooks.md](docs/hooks.md) |
+| `[harness]` | The base branch, the gate, test, land and env commands, guarded files, workspace rules, the app check skill, prompt directives, resource caps, extra banned words, the comment budget. | [docs/hooks.md](docs/hooks.md) |
 | `[specs]` | The spec folders, the archive folder, the page folder, the audit store and the folder of renderer extensions. | [docs/spec.md](docs/spec.md) |
 | `[env]` | The master env file, the other env files, the declarations, the layout check and the secret store. | [docs/env.md](docs/env.md) |
 | `[deploy]` | The CI workflows and jobs, the environments, the phases and the serving targets. | [docs/deploy.md](docs/deploy.md) |
@@ -67,7 +67,7 @@ Run each command as `python3 .claude/agent-harness/bin/ah <command>` in a projec
 | `ah rules` | Prints each installed rule and each project rule of `.claude/rules/` with its line count and character count, a subtotal per group, the total, then the size of the rules that load in every session. `[harness.rules.paths]` scopes a rule to globs. A rule adapter in `.claude/adapters/rules/<rule id>.md` adds project notes to a rule or replaces its body. | [docs/install.md](docs/install.md) |
 | `ah rules --diff <ref>` | In the agent-harness repository: prints the byte change of each always-loaded package rule between a git ref and the tree, then the total line that a release note carries. | [docs/install.md](docs/install.md) |
 | `ah selftest [--no-git-config]` | Runs the fixture of every installed hook for Claude Code and Codex, then the portability checks. `--no-git-config` skips the two git settings and the global-hooks runs, for CI on a fresh clone. | [docs/install.md](docs/install.md) |
-| `ah lint <path ...>` | Finds banned words, banned fillers and em dashes in Markdown, code comments and Python docstrings. `--changed` adds the spec references in comments, on the lines new since the base branch. `--refs <path>` lists the spec references of every line. | [docs/install.md](docs/install.md) |
+| `ah lint <path ...>` | Finds banned words, banned fillers and em dashes in Markdown, code comments and Python docstrings. `--changed` adds the spec references in comments, on the lines new since the base branch. `--refs <path>` lists the spec references of every line. `--words` prints the banned lists. | [docs/install.md](docs/install.md) |
 | `ah comments [path ...]` | Checks the comment budget: the longest comment block and the comment share of each source file. Exits 1 on a finding. | [docs/hooks.md](docs/hooks.md) |
 | `ah config get <key>` | Prints one config value. | this file |
 | `ah spec render\|compat\|audit\|codex\|goal\|restate\|repoint` | Renders a spec page, compares each spec under the v0.8.4 parser and the current renderer, and runs the audit store, the Codex review, the goal and the reconcile steps. | [docs/spec.md](docs/spec.md) |
@@ -75,7 +75,8 @@ Run each command as `python3 .claude/agent-harness/bin/ah <command>` in a projec
 | `ah deploy-status` | Prints the verdict of the last deploy, its phases and what each target serves. It only reads. | [docs/deploy.md](docs/deploy.md) |
 | `ah work-status [--repo]` | Reports the work in progress from transcripts, git and saved audits. `--repo` reads git and the store alone. | [docs/work.md](docs/work.md) |
 | `ah branch-audit` | Judges what each worktree, branch and stray folder holds that the base lacks, and prints a prune plan. `--apply --only <ids>` runs the rows the user names. | [docs/work.md](docs/work.md) |
-| `ah worktree add <name> [--from <ref>]`, `ah worktree remove <name>` and `ah worktree claim <name>` | Adds `.claude/worktrees/<name>` of the main checkout on the new branch `<name>` (from `harness.baseBranch`, or `<ref>`), records the agent session that made it, and prints its path. Removes a clean worktree of this repository and keeps its branch. Claims a worktree that has no owner for this session. None takes a path. | [docs/hooks.md](docs/hooks.md) |
+| `ah worktree add <name> [--from <ref>]`, `ah worktree remove <name>` and `ah worktree claim <name>` | Adds `.claude/worktrees/<name>` of the main checkout on the new branch `<name>` (from `harness.baseBranch`, or `<ref>`), records the agent session that made it, and prints its path. Removes a worktree of this repository that would lose no tracked change and no commit, and keeps its branch. Claims a worktree that has no owner for this session. None takes a path. | [docs/hooks.md](docs/hooks.md) |
+| `ah refusals [--since <days>] [--replay] [--show]` | Counts the Bash calls of the project that a hook refused, per hook, from the transcripts on this machine. `--replay` gives each refused command to the installed guards again and runs none of them. It prints no command text without `--show`. | [docs/work.md](docs/work.md) |
 | `ah land-results files\|unaccounted\|steps\|failed\|unfinished <log>` | Prints the attributable failed files, the unaccounted steps, one line per failed step, the failed files of every failed step, or the unfinished files of every failed step, from the `verify: failures <json>` record in a gate log, for `lw-land`. `steps` exits 3 for a log with no valid record. | [docs/hooks.md](docs/hooks.md) |
 | `ah land-devbox runner-steps\|flaky <since> <gate command> [<log>]` | Reads the devbox record of the gate that started at `<since>`, for `lw-land`: whether every failed step of the log is a runner step with `retry=1`, or the flaky files of the run. Exits 3 for a gate with no devbox record and for a client with no `flaky` command. | [docs/hooks.md](docs/hooks.md) |
 
@@ -111,6 +112,16 @@ project install needs no pip step and runs on any system Python 3.11 or newer.
 - A release of the harness moves a wheel version with its `SHA256SUMS`. The wheels get no update
   by themselves.
 
+## Continuous integration
+
+`.github/workflows/checks.yml` runs on each pull request and on each push to `main`. Its token only
+reads the repository, and each action and tool version is a pin.
+
+| Job | Runs |
+|---|---|
+| `tests` | The unit and integration tests, on Python 3.11. The browser tests stay out. |
+| `static` | `ruff check`, `mypy --strict` on `src/` and `hooks/`, `ah lint` on the docs, rules, skills and comments, then `ah selftest --no-git-config` in an empty repository with a fresh install. |
+
 ## Browser tests
 
 `tests/integration/spec/browser/` opens a rendered spec page in Chromium over `file://` with
@@ -124,6 +135,43 @@ Run them on devbox from the repository root:
 ```bash
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
+
+## Changes in 0.10.0
+
+The guards refuse only a real risk. A read passes, and a command that would lose work is refused.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| Git reads | No key. `workspace-guard` passes a git command that only reads, in any shell form and in any folder. It judges each git call by itself, so another step no longer refuses the command. A git change behind `timeout`, `time`, `nice`, `nohup` or `command` follows the rules of the plain change. | [docs/hooks.md](docs/hooks.md) |
+| File patterns | No key. `bash-read-guard` expands a general pattern such as `*` on disk and refuses it only when it matches a credential file. The message names that file. A pattern in program text counts only when it names a credential family, and a property such as `field.key` there is no key file. | [docs/hooks.md](docs/hooks.md) |
+| Worktree removal | `ah worktree remove` removes a worktree that holds only untracked or ignored files. It refused one with untracked files before. | [docs/work.md](docs/work.md) |
+| Refusal counts | `ah refusals [--since <days>] [--replay] [--show]` counts the refused Bash calls per hook, and tries the refused commands on the installed guards again. | [docs/work.md](docs/work.md) |
+| Gate files | `harness.land.gateFiles`. A landing prints `land: gate file changed: <path>` for each file that decides what passes, and goes on. | [docs/hooks.md](docs/hooks.md) |
+| The app check | `harness.verifySkill` names the skill that checks the running app, by default none. `lw-goal-spec` runs it for a row that a user sees, and `lw-spec-audit` asks for its report. | [docs/hooks.md](docs/hooks.md) |
+| Prompt flags | `-u` asks for the most reasoning. Hook text does not raise the effort level, so the agent tells the user to type `ultrathink` when the prompt lacks it. `-d` adds "Keep it simple. Answer in short." `-e` has no capital letters. A project that sets `harness.directives` keeps its own text. | [docs/hooks.md](docs/hooks.md) |
+| The memory index | The `load-memory` hook runs at the session start only, not before each tool call. | [docs/hooks.md](docs/hooks.md) |
+| Shorter rules and skills | `ah lint --words` prints the banned words, which left the `anti-slop` rule. `lw-spec-write` and `lw-goal-spec` keep their tables in files beside `SKILL.md`. | [docs/install.md](docs/install.md) |
+| CI | A workflow runs the tests and the checks of this repository. | this file |
+| The landing | The land command reads the devbox record. It does not run a gate again that already retried its failed files, and it names the flaky files of a green gate. | [docs/hooks.md](docs/hooks.md) |
+| Local runs | `local-run-guard` refuses a dispatch command with `--local` or `--direct`, because both run the tests on this machine. A command that only prints its plan passes. | [docs/hooks.md](docs/hooks.md) |
+
+Each new stop, for every consumer after its next sync:
+
+| Command | Now |
+|---|---|
+| `git reset --hard`, `git checkout -f`, `git switch --discard-changes` | Refused when a tracked file has a change that no commit holds. |
+| `git worktree remove --force`, `ah worktree remove` | Refused when a tracked file of the worktree has a change that no commit holds, or its detached HEAD holds a commit that no ref holds. A submodule of the worktree counts too: a changed tracked file, or a commit that none of its remote-tracking refs holds. |
+| `ah worktree remove` | Refused when another live session owns the worktree. |
+| `git branch -D` | Refused when the branch holds a commit that no other branch, tag or remote branch holds. A ref that an earlier step of the command deletes does not count. |
+| `gh repo delete` | Asks the user first. In `claude -p` and in Codex it is refused. |
+| A read of `~/.config/gh/hosts.yml`, `~/.aws/credentials` or `~/.npmrc` | Refused, as a read of any credential file. |
+| `cat *.txt`, `cat sessions/*.json` | Refused when a match is a credential file, or a link to one. |
+| `while read f; do cat "$f"; done < <(find . -type f)`, `sh -c 'find . -type f \| xargs cat'` | Refused when the listing gives a credential file. So is a listing behind `timeout`, `nice`, `time`, `sudo`, `env` or `command`, in a group or a loop, into `parallel`, and with `fd -x`. |
+| A listing of more than 20,000 entries that feeds a reader | Refused, with a request for a narrower path. |
+| `cat > x.sh <<'EOF'` with a body such as `cat *.pem` | Refused. A pattern in a heredoc body counts when it names a credential family. |
+| `git grep -h . -- '*'` and a general pathspec of `git diff`, `show`, `log` and `archive` | Refused when it picks a tracked credential file. |
+
+always-loaded rules: -145 bytes against v0.9.4
 
 ## Changes in 0.9.4
 
@@ -175,7 +223,7 @@ status reads the run store of a project, so a workstation deploy prints while it
 
 | Change | Keys and commands | Details |
 |---|---|---|
-| CommonMark specs | `ah spec render` parses a spec as CommonMark with the vendored `markdown-it-py` and `mdurl` wheels. A dialect adds blocks (`telegram`, `device`, grouped code tabs), inline marks and lexers, and a project can add its own extensions. An older spec renders through the frozen parser of 0.8.4, which 0.10.0 removes. | [docs/spec.md](docs/spec.md) |
+| CommonMark specs | `ah spec render` parses a spec as CommonMark with the vendored `markdown-it-py` and `mdurl` wheels. A dialect adds blocks (`telegram`, `device`, grouped code tabs), inline marks and lexers, and a project can add its own extensions. An older spec renders through the frozen parser of 0.8.4, which 0.11.0 removes. | [docs/spec.md](docs/spec.md) |
 | Deploy run store | `[deploy] runsCommand` names a command that prints the run records of the project as JSON (`lw deploy runs --json`). A record merges into the GitHub run of its CI run id, and a record with no CI run prints as a workstation deploy with its host. A running record prints "running at <step>", and a record with an old heartbeat prints "lost at <step>". | [docs/deploy.md](docs/deploy.md) |
 
 always-loaded rules: +0 bytes against v0.8.4
@@ -285,9 +333,9 @@ the table.
 
 | Change | Keys and commands | Details |
 |---|---|---|
-| The word git in a substitution | No key. `workspace-guard` takes a command substitution as git only when it holds the word `git`. A substitution that holds `github` or `.github` is no git command. | [docs/hooks.md](docs/hooks.md) |
-| Git reads in a peer worktree | No key. `workspace-guard` lets `git rev-list`, `name-rev`, `count-objects`, `ls-remote` and a tag listing (`git tag`, `-l`, `--list`) run against a checkout of another session. A tag write stays refused. | [docs/hooks.md](docs/hooks.md) |
-| Star operators of inline Python | No key. `bash-read-guard` reads `*` and `**` of a quoted `python3 -c` program, and of a quoted heredoc body of `python3 -`, as operators and not as a glob. The program must parse. | [docs/hooks.md](docs/hooks.md) |
+| The word git in a substitution | No key. A substitution that holds `github` or `.github` is no git command for `workspace-guard`. Since 0.10.0, the guard judges each git call in a substitution by itself. | [docs/hooks.md](docs/hooks.md) |
+| Git reads in a peer worktree | No key. `workspace-guard` lets `git rev-list`, `name-rev`, `count-objects`, `ls-remote` and a tag listing (`git tag`, `-l`, `--list`) run against a checkout of another session. A tag write stays refused. Since 0.10.0, each git read runs in any folder. | [docs/hooks.md](docs/hooks.md) |
+| Star operators of inline Python | No key. `bash-read-guard` reads `*` and `**` of a `python3 -c` program and of a heredoc body of `python3 -` as operators and not as a glob. 0.10.0 does so for each program text. | [docs/hooks.md](docs/hooks.md) |
 | A retired hook script | No key. `ah install` keeps a no-op at the path of a hook script that it no longer holds and that a hook file still named. The lockfile table `retired` records it, and the release line after the next removes it. | [docs/install.md](docs/install.md) |
 | The check on a fresh clone | `ah check --no-git-config` skips the tests of `core.hooksPath` and `harness.globalHooks`, for CI. | [docs/install.md](docs/install.md) |
 | More config files in the comment budget | A pattern of `comments.overrides` or `comments.include` puts a TOML file, a Caddyfile or an ignore file such as `.gitignore` in the budget. | [docs/hooks.md](docs/hooks.md) |
@@ -356,7 +404,7 @@ This release has thirteen changes. Each default keeps the behavior of 0.4.0.
 | Change | Keys and commands | Details |
 |---|---|---|
 | A value on standard input | No key. The env guards clear the value of `ah env set <KEY> <file> --stdin <<'EOF'`, a quoted heredoc on the env command. The `secrets` rule and the `lw-env` skill name this form. | [docs/hooks.md](docs/hooks.md) |
-| A heredoc body that is text | No key. The glob scan of `bash-read-guard` skips the quoted body of `git commit -F -` anywhere in a command, and of a program that is no reader, shell or runner. The literal name scan still reads the body. | [docs/hooks.md](docs/hooks.md) |
+| A heredoc body that is text | No key. The glob scan of `bash-read-guard` skips the quoted body of `git commit -F -` anywhere in a command. From 0.10.0, only a pattern that names a credential family counts in any other body that no shell runs. The literal name scan still reads each body. | [docs/hooks.md](docs/hooks.md) |
 | A new worktree of a listed repository | No key. `workspace-guard` reads the missing folder `<main checkout>/.claude/worktrees/<name>` of a repository of `harness.workspace.repos` as that repository, so one command can add a worktree and run git in it. | [docs/hooks.md](docs/hooks.md) |
 | The skills of the `AGENTS.md` block | `harness.agentsSkills = "harness"` lists only the skills of the manifests. The default `all` also lists the project skills. | [docs/install.md](docs/install.md) |
 | A removed hook script | No key. `ah install` prints one warning line when it removes a hook script that a running agent session still calls. | [docs/install.md](docs/install.md) |
@@ -509,8 +557,8 @@ the main checkout of a repository, but never a vendored clone or a submodule ins
 checkout. In a listed repository git may change the main checkout too. A `cd` or `-C` path may
 start with `~/`.
 
-`workspace-guard` also refuses git that a comment, a `case` pattern or a quoted heredoc delimiter
-hides, a fetch or pull into a local ref, a push or remote that names this repository,
+`workspace-guard` also refuses a git change that a comment, a `case` pattern or a quoted heredoc
+delimiter hides (since 0.10.0, a git read there passes), a fetch or pull into a local ref, a push or remote that names this repository,
 `git reflog expire` and `delete`, and `ext::` URLs. `bash-read-guard` refuses a file name built
 from a variable in a folder that holds a guarded file.
 
@@ -604,7 +652,7 @@ its own.
 |---|---|---|
 | G1 | A spec folder of kind `qa` holds QA reports with the statuses `untested` and `tested`. A QA report renders with its own badge and never moves to an archive. | [docs/spec.md](docs/spec.md) |
 | G2 | `ah deploy-status` reads a workstation deploy with Kamal nodes from the existing `[deploy]` keys. The deploy document has a worked example. | [docs/deploy.md](docs/deploy.md) |
-| G3 | The read guard refuses a file listing whose names reach a reader: through a substitution, a pipe into `xargs`, `parallel` or a `while read` loop, or a `find -exec` action. Tests pin the harmless patterns that the guard passes: `jq` paths, parameter expansions, `--include` globs and bracket classes. | [docs/hooks.md](docs/hooks.md) |
+| G3 | The read guard checks a file listing whose names reach a reader. From 0.10.0, it refuses one only when it gives a credential file or holds more than 20,000 entries. The names reach a reader through a substitution, a pipe into `xargs`, `parallel` or a `while read` loop, or a `find -exec` action. Tests pin the harmless patterns that the guard passes: `jq` paths, parameter expansions, `--include` globs and bracket classes. | [docs/hooks.md](docs/hooks.md) |
 | G4 | 0.1.2 keeps the project hook entries of `.claude/settings.json` and `.codex/hooks.json` after the harness entries, and runs git hooks through a dispatcher. 0.2.0 adds no second mechanism. The install builds both hook files before its first write, and a project git hook comes from a `[[githook]]` of a manifest that `harness.manifests` names. | [docs/install.md](docs/install.md) |
 | G5 | The comment budget keeps the caps of the old path for a renamed file, measures Terraform files, and takes per-pattern caps in `comments.overrides` and a line length cap in `comments.maxLineLength`. | [docs/hooks.md](docs/hooks.md) |
 | G6 | The new rule `core-principles` holds truth over optimism and asking before an uncertain change. `code-limits` adds error handling. | [docs/hooks.md](docs/hooks.md) |
