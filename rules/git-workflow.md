@@ -18,6 +18,9 @@ Other sessions work in this repository at the same time, and you cannot see thei
 - **Land with the `lw-land` skill** from the worktree that holds the branch. It merges the base
   branch in, runs the gate, and pushes into the checkout of the base branch through the
   `push-to-checkout` git hook. No step is the user's.
+- **Landing is the last step, never a test runner.** Before it, run failed tests with
+  `harness.testCommand` and prove the task done once with `harness.gateCommand`. The `lw-land`
+  skill holds the command for each situation.
 - **The base branch** is `harness.baseBranch`. Read it with
   `python3 .claude/agent-harness/bin/ah config get harness.baseBranch`.
 - **Never move a ref alone** (`git update-ref`, `git branch -f`). The checkout keeps its old index

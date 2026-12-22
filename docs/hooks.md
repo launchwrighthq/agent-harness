@@ -169,16 +169,18 @@ another mode works with an empty `gateCommand`.
 A red gate whose log holds a valid result record runs once more on the same merged tree, before
 any new merge. A gate that carries its passed steps, such as `devbox verify`, then runs only the
 failed steps, narrowed to their failed and unfinished files. A new merge changes the tree, and
-such a gate then carries nothing.
+such a gate then carries nothing. A devbox gate that is red at retried steps only skips the rerun
+(see [The devbox record](#the-devbox-record)).
 
 1. The land command prints `land: attempt <n> of <attempts>: the gate again on the same tree,
    with no new merge`. The rerun counts as one attempt of `LAND_ATTEMPTS`. With no attempt left,
    it prints `land: gate: red, and no attempt is left for a rerun on the same tree` instead.
 2. The rerun logs to `<git common dir>/land-gates/<tree id>-<process id>-rerun.log`.
 3. Green on the rerun: the land command prints `land: flaky: <file>` for each failed file of the
-   first record, in every failed step. It appends one line `<UTC time> <commit> <file>` per file
-   to `<git common dir>/land-gates/flaky.log`, and the landing goes on. A first record with no
-   failed file prints `land: gate: green on the rerun, and the first run named no failed file`.
+   first record, in every failed step, and the landing goes on. When `ah land-devbox` cannot read
+   the flaky files of the gate, it also appends one line `<UTC time> <commit> <file>` per file to
+   `<git common dir>/land-gates/flaky.log`. A first record with no failed file prints
+   `land: gate: green on the rerun, and the first run named no failed file`.
 4. Red on the rerun: the landing goes on as for any red gate, with the record of the rerun.
    When the base moved, it merges the base again. Else the probe runs, or the landing stops.
 
@@ -271,6 +273,36 @@ probe can run that step again on the base. Else the files of `files` go to the p
 as arguments. The probe command prints its own record in the same format and exits 1 for a
 test verdict. The landing goes on only when each failed file of the gate is a failed file of an
 attributable step in the record of the probe.
+
+## The devbox record
+
+`ah land-devbox` reads the record that `devbox verify` leaves of its gate. The land command calls
+it with the start of the gate in epoch seconds and with the gate command:
+
+| Command | Does |
+|---|---|
+| `ah land-devbox runner-steps <since> <gate command> <log>` | Exits 0 when every failed step of the `verify: failures` record in the log is a runner step with `retry=1`, else 1. |
+| `ah land-devbox flaky <since> <gate command>` | Prints `<step> <file>` for each flaky file of the run of the gate, from `devbox flaky --run <id> --json`. |
+
+The client is the `devbox` path that the gate command names, else `node_modules/.bin/devbox`, else
+`.venv/bin/devbox`, else the `devbox` of `PATH`. The record of `devbox result --json` counts only
+when its `commit` is `HEAD` and its `at` is not before the start of the gate. So a gate that is not
+devbox never reads an old record. A runner step is a step whose line in `.devbox/steps` has
+`runner=`. A line with `{name}` in its step name covers each step that fits it.
+
+Both commands exit 3 when the project has no `.devbox/steps`, no client or no record of this gate,
+or when the client answers `unknown command` to `devbox flaky`. The land command then runs every
+red gate with a valid record again, and writes `flaky.log`.
+
+| Devbox gate | The land command |
+|---|---|
+| Red, and each failed step is a runner step with `retry=1` | Prints `land: gate: red at retried steps only, so it does not run again on the same tree`. The landing goes on as after a red rerun. |
+| Red, and one failed step has no `retry=1` | Runs the gate again on the same tree. |
+| Green | Prints `land: flaky: <step> <file>` for each flaky file. |
+| `devbox flaky` fails | Prints `land: flaky: the flaky files of this gate could not be read. The gate verdict stays.` |
+
+A runner step without `retry=1` gets no retry from devbox, so the land command runs that gate
+again. Set `retry=1` on each runner step to save that second gate.
 
 ## The comment budget
 

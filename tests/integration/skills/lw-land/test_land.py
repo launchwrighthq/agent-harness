@@ -995,3 +995,124 @@ def test_keeps_the_flaky_log_when_it_prunes_old_gate_marks(tmp_path: Path) -> No
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert flaky.read_text(encoding="utf-8") == "2026-01-01T00:00:00Z 0000 t/old.sh\n"
+
+
+# A devbox client that runs `gate.sh` as its gate and keeps one record, as `devbox verify` does.
+# $NO_FLAKY makes it a client without the `flaky` command, and $STALE dates its record to 1970.
+DEVBOX = """#!/bin/sh
+rec="$(git rev-parse --path-format=absolute --git-common-dir)/devbox-record"
+case "$1" in
+verify)
+  sh gate.sh
+  code=$?
+  n=$(($(cat "$rec.n" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"$rec.n"
+  at=$(date +%s)
+  [ -z "$STALE" ] || at=1
+  printf '{"run":"run.%s","at":%s,"commit":"%s"}\\n' "$n" "$at" "$(git rev-parse HEAD)" >"$rec"
+  exit $code
+  ;;
+result) cat "$rec" ;;
+flaky)
+  if [ -n "$NO_FLAKY" ]; then
+    echo "devbox: unknown command: flaky" >&2
+    exit 2
+  fi
+  [ -z "$BROKEN_FLAKY" ] || { echo "no records" >&2; exit 1; }
+  files=
+  [ "$2 $3 $4" != "--run $FLAKY_RUN --json" ] || files='{"step":"test","path":"t/shaky.sh"}'
+  printf '{"run":"%s","gates":1,"files":[%s]}\\n' "$3" "$files"
+  ;;
+esac
+"""
+STEPS = "test runner=vitest retry=1 -- sh t.sh\nlint -- sh lint.sh\n"
+RED_LINT_ONCE = FLAKY_GATE.replace(
+    failures("test", "true", '"t/flaky.sh"'), failures("lint", "false", "")
+)
+RUNNER_ONLY = "land: gate: red at retried steps only, so it does not run again on the same tree\n"
+
+
+def make_devbox_repo(tmp_path: Path, gate_body: str) -> tuple[Path, Path]:
+    repo, tree = make_repo(tmp_path, "tools/devbox verify")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "devbox").write_text(DEVBOX, encoding="utf-8")
+    (repo / "tools" / "devbox").chmod(0o755)
+    git(repo, "add", "tools/devbox")
+    commit(repo, ".devbox/steps", STEPS)
+    commit(repo, "gate.sh", gate_body)
+    return repo, tree
+
+
+def flaky_log(repo: Path) -> Path:
+    return repo / ".git" / "land-gates" / "flaky.log"
+
+
+def test_runs_a_devbox_gate_once_when_only_runner_steps_are_red(tmp_path: Path) -> None:
+    repo, tree = make_devbox_repo(tmp_path, FLAKY_GATE)
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out), MARK=str(tmp_path / "failed-once"))
+
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert len(gated_trees(out)) == 1
+    assert RUNNER_ONLY in done.stdout
+    assert "land: rerun the failed files: devbox probe --record t/flaky.sh\n" in done.stderr
+    assert git(repo, "rev-parse", "trunk") != git(tree, "rev-parse", "HEAD")
+
+
+def test_reruns_a_devbox_gate_when_a_step_without_a_runner_is_red(tmp_path: Path) -> None:
+    repo, tree = make_devbox_repo(tmp_path, RED_LINT_ONCE)
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out), MARK=str(tmp_path / "failed-once"), FLAKY_RUN="run.1")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    first, rerun = gated_trees(out)
+    assert first == rerun
+    assert "land: flaky: test t/shaky.sh\n" in done.stdout
+    assert not flaky_log(repo).exists()
+
+
+@pytest.mark.parametrize("dial", ["NO_FLAKY", "STALE"])
+def test_reruns_a_red_runner_step_without_a_devbox_record_that_it_can_read(
+    tmp_path: Path, dial: str
+) -> None:
+    repo, tree = make_devbox_repo(tmp_path, FLAKY_GATE)
+    out = tmp_path / "out.txt"
+
+    done = land(tree, OUT=str(out), MARK=str(tmp_path / "failed-once"), **{dial: "1"})
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(gated_trees(out)) == 2
+    assert "land: flaky: t/flaky.sh\n" in done.stdout
+    assert flaky_log(repo).read_text(encoding="utf-8").endswith(" t/flaky.sh\n")
+
+
+def test_prints_the_flaky_files_of_a_green_devbox_gate(tmp_path: Path) -> None:
+    repo, tree = make_devbox_repo(tmp_path, "exit 0\n")
+
+    done = land(tree, FLAKY_RUN="run.1")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "land: gate: green\nland: flaky: test t/shaky.sh\n" in done.stdout
+    assert not flaky_log(repo).exists()
+
+
+def test_names_no_flaky_file_after_a_devbox_gate_without_one(tmp_path: Path) -> None:
+    _, tree = make_devbox_repo(tmp_path, "exit 0\n")
+
+    done = land(tree)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "land: flaky" not in done.stdout + done.stderr
+
+
+def test_lands_a_green_devbox_gate_whose_flaky_files_cannot_be_read(tmp_path: Path) -> None:
+    repo, tree = make_devbox_repo(tmp_path, "exit 0\n")
+
+    done = land(tree, BROKEN_FLAKY="1")
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "devbox flaky --run run.1 failed (exit 1): no records\n" in done.stderr
+    assert "land: flaky: the flaky files of this gate could not be read." in done.stderr
+    assert git(repo, "rev-parse", "trunk") == git(tree, "rev-parse", "HEAD")
