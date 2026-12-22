@@ -1,0 +1,53 @@
+# The checks of the package: tests, ruff, mypy, the selftest of a fresh install and the prose lint.
+# The tool versions are pins, so a tool release never turns a commit red.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Unit and integration tests
+        env:
+          PYTHONPATH: src
+        run: >-
+          uvx --python 3.11 --with pytest-xdist==3.9.0 pytest@9.2.0
+          -q -p no:cacheprovider --import-mode=importlib -n auto tests
+
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Ruff
+        run: uvx ruff@0.17.8 check .
+      - name: Mypy
+        run: uvx --python 3.11 mypy@2.5.0 src hooks/*.py
+      - name: Prose lint
+        run: python3 bin/ah lint README.md docs rules skills src hooks githooks codex tests
+      # The selftest runs the installed hooks, so it needs a project with a fresh install.
+      - name: Selftest of a fresh install
+        run: |
+          git init --quiet "$RUNNER_TEMP/project"
+          cd "$RUNNER_TEMP/project"
+          python3 "$GITHUB_WORKSPACE/bin/ah" install --project
+          python3 .claude/agent-harness/bin/ah selftest --no-git-config
