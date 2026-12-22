@@ -53,3 +53,15 @@ def test_asks_for_the_skill_when_the_command_comes_later(tmp_path: Path) -> None
         "The user asked for /lw-goal-spec inside the message. "
         "Run the lw-goal-spec skill now with these arguments: docs/x.md"
     )
+
+
+def test_adds_the_default_text_of_each_flag(tmp_path: Path) -> None:
+    project = hook_project.make_project(tmp_path / "project")
+
+    assert context(project, "check the parser -u") == (
+        "Use the maximum amount of reasoning on this. Be thorough. This flag does not raise the "
+        "effort level. When the prompt does not hold the word ultrathink, tell the user in one "
+        "line to type that word in the prompt to raise it."
+    )
+    assert context(project, "check the parser -d") == "Keep it simple. Answer in short."
+    assert "do not jump to conclusions" in context(project, "check the parser -e")

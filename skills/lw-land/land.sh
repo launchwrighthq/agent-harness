@@ -85,6 +85,16 @@ exclude=()
 while IFS= read -r path; do
   [[ -z $path ]] || exclude+=(":(exclude,top)$path")
 done <<<"$excluded"
+gate_files=$(setting harness.land.gateFiles | python3 -c 'import json, sys
+globs = json.load(sys.stdin)
+if not isinstance(globs, list) or not all(isinstance(g, str) for g in globs):
+    sys.exit(1)
+print("\n".join(globs))') ||
+  die "cannot read harness.land.gateFiles with $ah. It is a list of path globs." 5
+gate_globs=()
+while IFS= read -r path; do
+  [[ -z $path ]] || gate_globs+=(":(top,glob)$path")
+done <<<"$gate_files"
 [[ -n $base ]] || die "harness.baseBranch is empty. Set it in .agents/harness.toml." 5
 
 # The mode name is a part of the gate mark's file name.
@@ -465,6 +475,16 @@ for entry in sys.stdin.read().split("\0"):
         print(entry)'
 }
 
+# The landed files that decide what passes, such as a CI workflow. The landing goes on, and the
+# report names them. Without rename detection, a gate file that moved away counts too.
+name_gate_files() {
+  local from=$1 to=$2 path
+  [[ ${#gate_globs[@]} -gt 0 ]] || return 0
+  while IFS= read -r path; do
+    [[ -z $path ]] || say "gate file changed: $path"
+  done < <(git diff --name-only --no-renames "$from" "$to" -- "${gate_globs[@]}")
+}
+
 # `harness.land.removeWorktree`: a landed branch needs no worktree. It runs last, because it
 # removes the folder that this script runs in. The main checkout and a worktree that holds a
 # changed, untracked or unrebuildable file stay, with one line that says why.
@@ -671,6 +691,7 @@ done
 
 new=$(git rev-parse "$base")
 say "landed $branch on $base at $(git rev-parse --short "$base")"
+name_gate_files "$was" "$new"
 
 # Prove the checkout took the landing, rather than assume it. Only the paths the landing wrote:
 # a peer's dirty file elsewhere is theirs, and the hook leaves it alone by design.

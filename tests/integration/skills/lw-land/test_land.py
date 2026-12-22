@@ -1116,3 +1116,66 @@ def test_lands_a_green_devbox_gate_whose_flaky_files_cannot_be_read(tmp_path: Pa
     assert "devbox flaky --run run.1 failed (exit 1): no records\n" in done.stderr
     assert "land: flaky: the flaky files of this gate could not be read." in done.stderr
     assert git(repo, "rev-parse", "trunk") == git(tree, "rev-parse", "HEAD")
+
+
+GATE_FILE_LINE = "land: gate file changed: "
+
+
+def gate_file_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
+    return [
+        line.removeprefix(GATE_FILE_LINE)
+        for line in done.stdout.splitlines()
+        if line.startswith(GATE_FILE_LINE)
+    ]
+
+
+def test_names_each_gate_file_that_the_landing_changes_and_lands(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "true")
+    commit(repo, ".github/workflows/old.yml", "name: old\n")
+    git(tree, "merge", "--quiet", "trunk")
+    commit(repo, ".github/workflows/peer.yml", "name: peer\n")
+    commit(tree, ".github/workflows/nested/ci.yml", "name: ci\n")
+    commit(tree, "src/app.txt", "app\n")
+    git(tree, "mv", ".github/workflows/old.yml", "old.yml")
+    git(tree, "commit", "--quiet", "-m", "move")
+
+    done = land(tree)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert git(repo, "rev-parse", "trunk") == git(tree, "rev-parse", "HEAD")
+    assert gate_file_lines(done) == [
+        ".github/workflows/nested/ci.yml",
+        ".github/workflows/old.yml",
+    ]
+
+
+def test_names_the_gate_files_of_the_config(tmp_path: Path) -> None:
+    extra = '[harness.land]\ngateFiles = ["checks/**"]\n'
+    _repo, tree = make_repo(tmp_path, "true", extra=extra)
+    commit(tree, "checks/lint.sh", "true\n")
+    commit(tree, ".github/workflows/ci.yml", "name: ci\n")
+
+    done = land(tree)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert gate_file_lines(done) == ["checks/lint.sh"]
+
+
+def test_names_no_gate_file_with_an_empty_list(tmp_path: Path) -> None:
+    _repo, tree = make_repo(tmp_path, "true", extra="[harness.land]\ngateFiles = []\n")
+    commit(tree, ".github/workflows/ci.yml", "name: ci\n")
+
+    done = land(tree)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert gate_file_lines(done) == []
+
+
+def test_refuses_gate_files_that_are_no_list(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "true", extra='[harness.land]\ngateFiles = "checks/**"\n')
+
+    done = land(tree)
+
+    assert done.returncode == 5
+    assert "harness.land.gateFiles" in done.stderr
+    assert git(repo, "rev-parse", "trunk") != git(tree, "rev-parse", "HEAD")

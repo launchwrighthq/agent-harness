@@ -35,6 +35,7 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
     "deploy-status": ("agent_harness.deploy", "main", "print the verdict of the last deploy"),
     "work-status": ("agent_harness.work", "main", "report the work in progress from evidence"),
     "branch-audit": ("agent_harness.work", "branch_audit", "judge what each branch holds"),
+    "refusals": ("agent_harness.refusals", "main", "count the Bash calls that a hook refused"),
     "land-results": ("agent_harness.land_results", "main", "read the failures of a gate log"),
     "land-devbox": ("agent_harness.land_devbox", "main", "read the devbox record of a gate"),
     "worktree": ("agent_harness.worktree", "main", "add or remove a worktree in .claude/worktrees"),

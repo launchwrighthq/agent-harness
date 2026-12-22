@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Inject the project memory index into the context of the model, once per session.
 
-`load-memory.sh` runs it on SessionStart and PreToolUse. A flag file keyed on the session id
-makes it fire once per session. The index is `harness.memoryIndex` of the config (default
-`.claude/memory/memory.md`). No index means no output. The key is never a PID: the client runs
-each hook in a new shell, so the parent PID changes on every call. The env var
+`load-memory.sh` runs it on SessionStart. A resume and a compaction start a session again, so a
+flag file keyed on the session id makes it fire once per session. The index is
+`harness.memoryIndex` of the config. No index means no output. The key is never a PID: the client
+runs each hook in a new shell, so the parent PID changes on every call. The env var
 CLAUDE_CODE_SESSION_ID comes first, because the shell fast path of `load-memory.sh` sees only
 that one, and the two must agree. Then comes `session_id` of the payload. A session with
 neither gets a per-process key, which injects too often but never silences another session.
@@ -43,7 +43,7 @@ def index_path(project: Path) -> Path:
 
 
 def main() -> None:
-    event = sys.argv[1] if len(sys.argv) > 1 else "PreToolUse"
+    event = sys.argv[1] if len(sys.argv) > 1 else "SessionStart"
     payload = sys.stdin.read() if not sys.stdin.isatty() else ""
     tmp = os.environ.get("TMPDIR", "/tmp")
     flag = Path(tmp) / f"claude-memory-loaded-{session_key(payload)}"

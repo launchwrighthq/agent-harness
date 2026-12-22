@@ -225,3 +225,19 @@ def test_keeps_the_worktree_of_a_landing_and_the_worktree_sweep_off_by_default(
 ) -> None:
     assert config.get("harness.land.removeWorktree", tmp_path) is False
     assert config.get("branches.autoApply", tmp_path) == {"staleHours": 0, "everyMinutes": 30}
+
+
+def test_names_no_app_check_and_the_common_gate_files_by_default(tmp_path: Path) -> None:
+    loaded = config.load(tmp_path)
+
+    assert loaded.get("harness.verifySkill") == ""
+    assert loaded.get("harness.land.gateFiles") == [
+        ".github/workflows/**",
+        ".agents/harness.toml",
+    ]
+
+
+def test_reads_the_app_check_of_a_project(tmp_path: Path) -> None:
+    write_config(tmp_path, '[harness]\nverifySkill = "lw-qa-pass"\n')
+
+    assert config.get("harness.verifySkill", tmp_path) == "lw-qa-pass"

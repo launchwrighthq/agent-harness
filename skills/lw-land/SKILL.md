@@ -64,10 +64,12 @@ means that the project has no such command.
 5. When a `(red on the merged base too)` line names files, report them: the gate was red, and
    the landing added none of its failures. When `flaky:` lines name files, report them: each
    file failed, then passed a retry in the gate or the rerun on the same tree, and the landing
-   went on.
+   went on. When `gate file changed:` lines name files, report each one: the landing changed what
+   decides whether a later change passes. The landing went on.
 6. After a landing, the branch and its worktree stay. Run the `lw-branch-audit` skill to see
    whether they are safe to delete. Delete only what the user names. `ah worktree remove <name>`
-   removes a clean worktree and keeps its branch. With `removeWorktree = true`, the land command
+   keeps the branch, and removes the worktree when no tracked change and no commit would be
+   lost. It deletes untracked files with the folder. With `removeWorktree = true`, the land command
    removes the clean worktree and the landed branch itself. Its last line is then
    `continue in <base checkout>`: run each later command from that folder. A `worktree: ... stays`
    line gives the reason when the worktree stays.
@@ -93,6 +95,7 @@ Each key sits in `[harness.land]` of `.agents/harness.toml`. An empty value turn
 | `overlapExclude` | `[]` | Paths that do not count when a base move decides whether a green gate carries over. |
 | `gates` | `{}` | A table of gate modes: each key is a mode name, and its value is the gate command of that mode. `harness.gateCommand` is the mode `full`. The names `full` and `none` are not allowed as keys. |
 | `defaultGate` | `"full"` | The mode that a landing runs when `LAND_GATE` is unset or 1. |
+| `gateFiles` | `[".github/workflows/**", ".agents/harness.toml"]` | Path globs of the files that decide what passes. The land command prints `land: gate file changed: <path>` for each one that the landing changed. The landing goes on. |
 | `explainCommand` | `""` | On a red gate that stops the landing, this command runs in the worktree root with `LAND_GATE_LOG` set to the path of the gate log. The land command prints its output before the log tail. Its exit code does not change the exit code of the landing. |
 | `removeWorktree` | `false` | With `true`, a landing that succeeded removes its clean branch worktree and deletes the landed branch as its last step, then prints the base checkout to continue in. A worktree with a changed, untracked or unrebuildable ignored file stays, and so does the main checkout. |
 

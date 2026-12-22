@@ -36,11 +36,16 @@ AREAS = (
 )
 
 DEFAULT_DIRECTIVES = {
-    "-u": "Use the maximum amount of reasoning on this. Be thorough.",
-    "-e": (
-        "Analyze carefully: weigh the evidence, do NOT jump to conclusions, then answer in short."
+    # Hook text does not raise the effort level. Only a word that the user types does.
+    "-u": (
+        "Use the maximum amount of reasoning on this. Be thorough. This flag does not raise the "
+        "effort level. When the prompt does not hold the word ultrathink, tell the user in one "
+        "line to type that word in the prompt to raise it."
     ),
-    "-d": "Think hard. Keep it simple. Answer in short.",
+    "-e": (
+        "Analyze carefully: weigh the evidence, do not jump to conclusions, then answer in short."
+    ),
+    "-d": "Keep it simple. Answer in short.",
 }
 
 # The keys `git -c` may set in an agent command. `*` matches any rest of the key. No key on the
@@ -130,6 +135,8 @@ SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
         "gateCommand": "",
         "testCommand": "",
         "landCommand": "bash .claude/skills/lw-land/land.sh",
+        # The skill that checks the running app. Empty means that the project has none.
+        "verifySkill": "",
         # The lw-land options. An empty value turns the option off.
         "land": {
             "greenToken": "",
@@ -145,6 +152,8 @@ SECTION_DEFAULTS: dict[str, dict[str, Any]] = {
             "explainCommand": "",
             # After a landing, remove the clean branch worktree and delete the landed branch.
             "removeWorktree": False,
+            # The files that decide what passes, as globs from the root. `**` matches any depth.
+            "gateFiles": [".github/workflows/**", ".agents/harness.toml"],
         },
         "envCommand": "python3 .claude/agent-harness/bin/ah env",
         "memoryIndex": ".claude/memory/memory.md",

@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -152,3 +153,19 @@ def test_names_an_existing_file_for_every_hook_script_of_this_track() -> None:
     ]
 
     assert missing == []
+
+
+def hook_events(registry: Path, script: str) -> list[str]:
+    """The events on which a client registry of the installed project runs `script`."""
+    hooks = json.loads(registry.read_text(encoding="utf-8"))["hooks"]
+    return [event for event, groups in hooks.items() if script in json.dumps(groups)]
+
+
+def test_injects_the_memory_index_at_the_session_start_only(
+    repo: Path, ah: Callable[..., subprocess.CompletedProcess[str]]
+) -> None:
+    installed = ah("install", "--project")
+
+    assert installed.returncode == 0, installed.stderr
+    for registry in (".claude/settings.json", ".codex/hooks.json"):
+        assert hook_events(repo / registry, "hooks/load-memory.sh") == ["SessionStart"]
