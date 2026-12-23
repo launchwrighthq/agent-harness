@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -803,8 +804,58 @@ def test_removes_the_clean_worktree_and_the_landed_branch_as_its_last_step(
     assert not has_branch(repo, "feat")
     assert done.stdout.endswith(
         f"land: worktree: removed {tree} and deleted the branch feat\nland: continue in {repo}\n"
-        "land: exit 0\n"
     )
+
+
+def test_keeps_the_folder_of_the_calling_shell_for_the_folder_wait(
+    tmp_path: Path,
+) -> None:
+    repo, tree = make_repo(tmp_path, "true", extra=REMOVE_WORKTREE)
+
+    done = subprocess.run(
+        ["bash", "-c", f"bash '{LAND}' && pwd -P"],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **IDENTITY, "LAND_FOLDER_WAIT": "2"},
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.endswith(
+        f"land: worktree: deleted the branch feat. {tree} goes in 2 seconds, because a shell stands"
+        " in it\n"
+        f"land: continue in {repo}\n{tree}\n"
+    )
+    assert not has_branch(repo, "feat")
+    deadline = time.monotonic() + 30
+    while str(tree) in git(repo, "worktree", "list") and time.monotonic() < deadline:
+        pass
+    assert str(tree) not in git(repo, "worktree", "list")
+    assert not tree.exists()
+
+
+def test_keeps_the_folder_of_the_calling_shell_when_a_new_branch_is_on_it(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "true", extra=REMOVE_WORKTREE)
+
+    # The removal runs in the background. The git trace shows when it read the branch.
+    trace = tmp_path / "trace"
+    done = subprocess.run(
+        ["bash", "-c", f"bash '{LAND}' && git switch --quiet -c next"],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **IDENTITY, "LAND_FOLDER_WAIT": "1", "GIT_TRACE": str(trace)},
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    deadline = time.monotonic() + 30
+    looked = "rev-parse --abbrev-ref HEAD"
+    while looked not in trace.read_text().split("switch")[-1] and time.monotonic() < deadline:
+        pass
+    assert tree.is_dir()
+    assert has_branch(repo, "next")
 
 
 def test_keeps_the_worktree_and_the_branch_without_the_remove_worktree_key(

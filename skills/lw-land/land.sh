@@ -7,7 +7,7 @@
 # `.agents/harness.toml`, read with `ah config get`. The `ah` engine is the project install
 # (`.claude/agent-harness/bin/ah`), else the package beside this script, else the global install.
 # Dials: LAND_ATTEMPTS (3), LAND_GATE (1 is the mode of `harness.land.defaultGate`; a mode name
-# runs that mode; 0 skips the gate and the report must say so), LAND_PEER_WAIT (60 s),
+# runs that mode; 0 skips the gate and the report must say so), LAND_PEER_WAIT (60 s), LAND_FOLDER_WAIT (600 s),
 # LAND_PEER_TRIES (10), LAND_TARGET (the base branch to land on).
 # The gate modes: `full` is `harness.gateCommand`, each other one is a key of `harness.land.gates`.
 # The optional `harness.land` keys are in the docs/hooks.md table of the package.
@@ -26,6 +26,7 @@ set -uo pipefail
 ATTEMPTS=${LAND_ATTEMPTS:-3}
 GATE=${LAND_GATE:-1}
 WAIT_FOR_PEER=${LAND_PEER_WAIT:-60}
+FOLDER_WAIT=${LAND_FOLDER_WAIT:-600}
 PEER_TRIES=${LAND_PEER_TRIES:-10}
 
 root=$(git rev-parse --show-toplevel) || exit 5
@@ -42,6 +43,7 @@ die() {
 [[ $ATTEMPTS =~ ^[1-9][0-9]?$ ]] || die "LAND_ATTEMPTS must be 1 to 99." 5
 [[ $PEER_TRIES =~ ^[1-9][0-9]?$ ]] || die "LAND_PEER_TRIES must be 1 to 99." 5
 [[ $WAIT_FOR_PEER =~ ^[0-9]+$ ]] || die "LAND_PEER_WAIT must be a number of seconds." 5
+[[ $FOLDER_WAIT =~ ^[0-9]+$ ]] || die "LAND_FOLDER_WAIT must be a number of seconds." 5
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ah=""
@@ -485,11 +487,18 @@ name_gate_files() {
   done < <(git diff --name-only --no-renames "$from" "$to" -- "${gate_globs[@]}")
 }
 
+# True while a process has its folder in this worktree. Without /proc, only the calling shell counts.
+occupied() {
+  [[ -d /proc/self ]] || { kill -0 "$PPID" 2>/dev/null; return; }
+  { readlink /proc/[0-9]*/cwd 2>/dev/null || true; } |
+    ROOT=$root awk '$0 == ENVIRON["ROOT"] || index($0, ENVIRON["ROOT"] "/") == 1 { found = 1 } END { exit !found }'
+}
+
 # `harness.land.removeWorktree`: a landed branch needs no worktree. It runs last, because it
 # removes the folder that this script runs in. The main checkout and a worktree that holds a
 # changed, untracked or unrebuildable file stay, with one line that says why.
 remove_landed_worktree() {
-  local dirty held
+  local dirty held landed
   [[ $remove_worktree == true ]] || return 0
   if [[ $(git rev-parse --path-format=absolute --git-dir) == "$common" ]]; then
     say "worktree: $root is the main checkout, so it stays, and so does the branch $branch"
@@ -515,6 +524,25 @@ remove_landed_worktree() {
     say "worktree: $root stays, because $checkout could not be entered"
     return 0
   fi
+  # A shell that loses its folder fails its closing `pwd`, so the landing looks failed, and an agent
+  # session refuses its next command. The branch goes now. The folder goes after LAND_FOLDER_WAIT
+  # seconds, unless a later commit or a branch is on it by then.
+  if occupied && git -c core.hooksPath=/dev/null -C "$root" checkout --quiet --detach 2>"$report"; then
+    if git branch -d "$branch" >"$report" 2>&1; then
+      say "worktree: deleted the branch $branch. $root goes in $FOLDER_WAIT seconds, because a shell stands in it"
+    else
+      say "worktree: $root goes in $FOLDER_WAIT seconds, because a shell stands in it. The branch $branch stays: $(tail -1 "$report")"
+    fi
+    say "continue in $checkout"
+    landed=$(git -C "$root" rev-parse HEAD)
+    (
+      trap '' HUP
+      sleep "$FOLDER_WAIT"
+      [[ $(git -C "$root" rev-parse --abbrev-ref HEAD) == HEAD && $(git -C "$root" rev-parse HEAD) == "$landed" ]] &&
+        git worktree remove "$root"
+    ) </dev/null >/dev/null 2>&1 &
+    return 0
+  fi
   if ! git worktree remove "$root" >"$report" 2>&1; then
     say "worktree: $root stays, because git did not remove it: $(tail -1 "$report")"
     return 0
@@ -525,9 +553,6 @@ remove_landed_worktree() {
     say "worktree: removed $root. The branch $branch stays: $(tail -1 "$report")"
   fi
   say "continue in $checkout"
-  # A calling shell whose folder was the worktree fails its next command, so the landing names
-  # its own exit here.
-  say "exit 0"
 }
 
 branch=$(git rev-parse --abbrev-ref HEAD) || exit 5

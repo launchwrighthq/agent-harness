@@ -14,8 +14,8 @@ Other sessions work in this repository at the same time, and you cannot see thei
   `python3 .claude/agent-harness/bin/ah worktree add <name> [--from <ref>]` makes one on the new
   branch `<name>` and records your session as its owner, `ah worktree claim <name>` takes one
   that has no owner, and `ah worktree remove <name>` removes one that would lose no tracked change
-  and no commit. The
-  `worktree-path-guard` hook refuses a `git worktree add` at another path.
+  and no commit. Run a removal after `cd <main checkout> &&`: a shell that stands in a removed folder
+  ends with exit 1. The `worktree-path-guard` hook refuses a `git worktree add` at another path.
 - **Land with the `lw-land` skill** from the worktree that holds the branch. It merges the base
   branch in, runs the gate, and pushes into the checkout of the base branch through the
   `push-to-checkout` git hook. No step is the user's.

@@ -52,11 +52,6 @@ means that the project has no such command.
    gate, and pushes HEAD into the checkout of the base branch through the `push-to-checkout` git
    hook. It waits for a peer's dirty file. It does not wait for an untracked or ignored file in
    the way, and it deletes only one that is identical to the committed copy.
-   With `removeWorktree = true`, start it from the base checkout in a subshell, so that your
-   shell keeps a folder when the landing removes the worktree:
-   `cd <base checkout> && (cd <worktree> && bash .claude/skills/lw-land/land.sh)`. A shell that
-   sits in the removed worktree fails its next command with `getcwd` and exit 1, after a landing
-   that exited 0. The `land: exit 0` line under `continue in` is the exit of the landing.
 4. Read the exit code and the `is consistent` line, which proves the checkout took the landing.
    The `gate: mode <name>` line names the gate that ran. Report that mode.
    Each `page:` line links the page of a landed spec in the base checkout. Report that link, not
@@ -70,7 +65,8 @@ means that the project has no such command.
    whether they are safe to delete. Delete only what the user names. `ah worktree remove <name>`
    keeps the branch, and removes the worktree when no tracked change and no commit would be
    lost. It deletes untracked files with the folder. With `removeWorktree = true`, the land command
-   removes the clean worktree and the landed branch itself. Its last line is then
+   removes the clean worktree and the landed branch itself. A folder that your shell stands in goes
+   10 minutes later. Its last line is then
    `continue in <base checkout>`: run each later command from that folder. A `worktree: ... stays`
    line gives the reason when the worktree stays.
 
@@ -100,7 +96,8 @@ Each key sits in `[harness.land]` of `.agents/harness.toml`. An empty value turn
 | `removeWorktree` | `false` | With `true`, a landing that succeeded removes its clean branch worktree and deletes the landed branch as its last step, then prints the base checkout to continue in. A worktree with a changed, untracked or unrebuildable ignored file stays, and so does the main checkout. |
 
 The dials are environment variables: `LAND_ATTEMPTS` (3), `LAND_PEER_TRIES` (10),
-`LAND_PEER_WAIT` (60 seconds), `LAND_GATE` (1) and `LAND_TARGET` (the base branch).
+`LAND_PEER_WAIT` (60 seconds), `LAND_FOLDER_WAIT` (600 seconds), `LAND_GATE` (1) and `LAND_TARGET`
+(the base branch).
 `LAND_GATE` takes 1 (the mode of `defaultGate`), a mode name, or 0 (the mode `none`).
 
 The gate command gets `LAND_MERGED_BASE` (the commit of the merged base) and `LAND_ROOT` (the
