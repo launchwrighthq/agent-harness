@@ -80,7 +80,7 @@ means that the project has no such command.
 | 2 | the gate is red | Read the lines of the failed steps, then the output of the explain command, then the log tail. Never run the full gate or a full step again only to read its output: read `devbox result --log <step>`, then run the command of the `land: rerun the failed files:` line. For unfinished files, run the command of the `land: rerun the gate on the same tree` line, which resumes them. Without devbox, reproduce the failing check with `harness.testCommand` on the failed files. Fix it, land again. |
 | 3 | a merge conflict, or the after-merge command failed | Resolve it in the worktree, commit, land again. |
 | 4 | the push did not land | Report the paths it names and wait for that session. |
-| 5 | this checkout cannot land | Do what the message says (commit first, git config, gate command, gate mode, commit address). |
+| 5 | this checkout cannot land | Do what the message says (commit first, git config, gate command, gate mode, commit address, attribution trailer). |
 
 ## Options
 
@@ -139,6 +139,11 @@ The land command needs `receive.denyCurrentBranch = updateInstead`, `core.bare =
 absolute `core.hooksPath` that holds the `push-to-checkout` hook (the dispatcher, with the
 harness hook in `harness/`). `ah install --project` sets the first and the last. The message of the land command names the command for each missing one.
 With the `noreply-identity` git hook on, every branch commit must carry the noreply address.
+With the `commit-msg-strip` git hook on, the default, no branch commit may carry an agent
+attribution trailer. The land command checks each message with `carries` of the hook's
+`strip_commit_trailers.py`, prints `land:   <short hash>  <rule id>` for each hit and stops at
+exit 5. Amend or rebuild those commits: the hook strips the trailer when git writes the message
+again. `harness.disable` with `commit-msg-strip` turns the check off.
 
 Never stash, restore or delete a peer's file, never move the base branch with `update-ref` or
 `branch -f`, and never switch the base checkout to another branch. Set `LAND_GATE=0` only when the

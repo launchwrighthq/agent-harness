@@ -562,14 +562,43 @@ if [[ $enabled == *'"noreply-identity"'* ]]; then
     die "these commits lack the noreply address. Rebuild each with <name>@users.noreply.github.com, then land again." 5
   fi
 fi
+# An unset core.hooksPath is refused below, after the trailer check.
+hooks_path=$(git config --get core.hooksPath || true)
+hooks_path=${hooks_path%/}
+# The `commit-msg-strip` git hook is on unless `harness.disable` names it. `git commit
+# --no-verify`, a rebase and a cherry-pick skip it, so a branch commit can still carry an agent
+# attribution trailer. The check runs the `carries` rules of the hook's own script.
+disabled=$(setting harness.disable) || die "cannot read harness.disable with $ah" 5
+if [[ $disabled != *'"commit-msg-strip"'* ]]; then
+  rules=""
+  for candidate in "$hooks_path/harness/strip_commit_trailers.py" "$(dirname "$ah")/../githooks/strip_commit_trailers.py"; do
+    if [[ -f $candidate ]]; then
+      rules=$candidate
+      break
+    fi
+  done
+  [[ -n $rules ]] ||
+    die "the commit-msg-strip git hook is on, and no strip_commit_trailers.py is in $hooks_path/harness or beside $ah. Run: ah install --project" 5
+  # -B: an import that wrote __pycache__ into the hooks folder would leave an untracked file there.
+  carried=$(git log -z --format='%h%n%B' "$base..HEAD" | python3 -B -c 'import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(sys.argv[1])))
+from strip_commit_trailers import carries
+for entry in sys.stdin.buffer.read().decode("utf-8", "replace").split("\0"):
+    sha, _, message = entry.partition("\n")
+    rule = carries(message) if sha else None
+    if rule:
+        print(f"land:   {sha}  {rule}")' "$rules") || die "cannot check the commit messages with $rules" 5
+  if [[ -n $carried ]]; then
+    printf '%s\n' "$carried" >&2
+    die "these commits carry an agent attribution trailer. Amend or rebuild each one: the commit-msg git hook strips the trailer when the message is written again. Then land again." 5
+  fi
+fi
 # The push opens the repository by its git directory, so without `core.bare = false` git takes
 # it as bare: it moves the branch, runs no hook and leaves the checkout's files behind.
 [[ $(git config --get core.bare) == false ]] ||
   die "the repository config lacks core.bare = false. Run: git -C $checkout config core.bare false" 5
 [[ $(git config --get receive.denyCurrentBranch) == updateInstead ]] ||
   die "receive.denyCurrentBranch is not updateInstead. Run: git -C $checkout config receive.denyCurrentBranch updateInstead" 5
-hooks_path=$(git config --get core.hooksPath || true)
-hooks_path=${hooks_path%/}
 [[ -n $hooks_path ]] || die "core.hooksPath is unset, so no push-to-checkout git hook is active. Run: ah install --project" 5
 # Git runs a push hook in the git directory, where a relative path does not resolve.
 [[ $hooks_path == /* ]] ||

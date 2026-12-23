@@ -1122,11 +1122,12 @@ A failed line gives the counts, for example
 | Git hook | Id | What it does |
 |---|---|---|
 | `push-to-checkout` | `push-to-checkout` | Lands `git push . HEAD:<branch>` into the checkout that holds the branch. It refuses, and changes nothing, when a file the landing writes is uncommitted there with content that differs from HEAD and from the pushed commit, or when an untracked or ignored path is in the way of a file the landing adds (the same path, a file where a folder comes, or a folder where a file comes). Git alone writes over an ignored path. A file that already holds the content of the pushed commit, in the index or in the working tree, is the landing's own and lands. An index entry staged to the pushed commit over a working tree file that still holds HEAD goes back to HEAD first, so the landing writes the file too. |
-| `commit-msg` | `commit-msg-strip` | Runs `strip_commit_trailers.py`, which takes agent attribution trailers and credit lines out of the message. It never blocks a commit. |
+| `commit-msg` | `commit-msg-strip` | Runs `strip_commit_trailers.py`, which takes agent attribution trailers and credit lines out of the message. It never blocks a commit. With it on, `lw-land` stops at exit 5 on a branch commit whose message `carries` matches, and prints the short hash and the rule id of each one. |
 | `post-commit` | `noreply-identity` | Off by default. Rewrites the author and committer of a new, unpublished commit to the `users.noreply.github.com` address. With it on, `lw-land` stops at exit 5 on a branch commit without that address, and gives its own merge commit the address. |
 
-`strip_commit_trailers.py` also gives `strip(message)` and `carries(message)` to a test that
-checks the history, so the hook and the check apply the same rules.
+`strip_commit_trailers.py` also gives `strip(message)` and `carries(message)`. The land command
+of `lw-land` runs `carries` over each branch commit, so the hook and the check apply the same
+rules.
 
 ### The commit-msg rules
 
@@ -1136,10 +1137,10 @@ credit sentence, a session link or an `@anthropic.com` address.
 
 The `commit-msg` hook runs `strip` over the message file and edits it. It never rejects a commit.
 A reject costs the author a retry and removes nothing, and a generator that writes the trailer
-from a template fails again on each retry. A project test runs `carries` over the history,
-because `git commit --no-verify` skips every hook. Both read `RULES`. A check stricter than the
-hook fails a commit that the hook already cleaned. A check looser than the hook lets through what
-the hook takes out.
+from a template fails again on each retry. The land command runs `carries` over the commits it
+lands, because `git commit --no-verify`, a rebase and a cherry-pick skip the hook. Both read
+`RULES`. A check stricter than the hook fails a commit that the hook already cleaned. A check
+looser than the hook lets through what the hook takes out.
 
 A rule can only be explained with the text that it bans. The module, the rule file, the test and
 a commit message about them write `Co-Authored-By:` and `Claude-Session:` in prose, and `strip`

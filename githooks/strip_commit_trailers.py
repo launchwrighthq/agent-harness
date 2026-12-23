@@ -3,11 +3,11 @@
 
 The rules key on the shape of an attribution, so a new wording still matches: a trailer whose key
 or value names Claude, a credit sentence, a session link, an `@anthropic.com` address. The
-`commit-msg` git hook runs `strip` and edits the message. A history test runs `carries`. Both read
-`RULES`, so the hook and the check cannot disagree. A message that only names a banned trailer in
-prose must pass through `strip` byte for byte. The limits that keep it so are in docs/hooks.md,
-"The commit-msg rules". The regexes spell `\\w` and `\\b` as ASCII classes, so a non-ASCII
-letter is never a word character.
+`commit-msg` git hook runs `strip` and edits the message. The land command of `lw-land` runs
+`carries`. Both read `RULES`, so the hook and the check cannot disagree. A message that only names
+a banned trailer in prose must pass through `strip` byte for byte. The limits that keep it so are
+in docs/hooks.md, "The commit-msg rules". The regexes spell `\\w` and `\\b` as ASCII classes, so
+a non-ASCII letter is never a word character.
 """
 
 from __future__ import annotations

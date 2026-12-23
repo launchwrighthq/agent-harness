@@ -490,6 +490,40 @@ def test_lands_with_the_noreply_address_on_its_own_merge_commit(tmp_path: Path) 
     assert git(repo, "log", "-1", "--format=%ae %ce", "trunk") == f"{noreply} {noreply}"
 
 
+TRAILER = "spec\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
+
+
+def commit_with_trailer(tree: Path) -> str:
+    """Amend the branch commit to carry a trailer, past the commit-msg hook as --no-verify goes."""
+    git(tree, "commit", "--quiet", "--amend", "--no-verify", "-m", TRAILER)
+    return git(tree, "rev-parse", "--short", "HEAD")
+
+
+def test_refuses_a_branch_commit_that_carries_an_attribution_trailer(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "true")
+    spec = commit_with_trailer(tree)
+    commit(tree, "clean.txt", "clean\n")
+
+    done = land(tree)
+
+    assert done.returncode == 5, done.stdout + done.stderr
+    assert done.stderr.count("land:   ") == 1
+    assert f"land:   {spec}  Co-Authored-By\n" in done.stderr
+    assert "Amend or rebuild each one" in done.stderr
+    assert git(repo, "rev-parse", "trunk") != git(tree, "rev-parse", "HEAD")
+    assert not (repo / SPEC).exists()
+
+
+def test_lands_a_trailer_when_harness_disable_names_commit_msg_strip(tmp_path: Path) -> None:
+    repo, tree = make_repo(tmp_path, "true", extra='disable = ["commit-msg-strip"]\n')
+    commit_with_trailer(tree)
+
+    done = land(tree)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert git(repo, "rev-parse", "trunk") == git(tree, "rev-parse", "HEAD")
+
+
 # Each gate appends its mode name to the file that OUT names.
 def test_prints_each_warning_of_the_page_render_after_the_landing(tmp_path: Path) -> None:
     extra = '[specs]\nmissingAssets = "placeholder"\n'

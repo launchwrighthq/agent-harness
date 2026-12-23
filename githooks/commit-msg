@@ -6,7 +6,7 @@
 # beside this file, so a history check that imports it applies the same ones.
 #
 # `ah install --project` installs it in `.githooks/`; `git config core.hooksPath .githooks` turns
-# it on. `git commit --no-verify` walks past it, so a gate that reads the history is the real check.
+# it on. `git commit --no-verify` walks past it, so `lw-land` checks each branch commit it lands.
 set -euo pipefail
 
 msg_file="${1:-}"
