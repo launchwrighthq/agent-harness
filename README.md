@@ -136,6 +136,18 @@ Run them on devbox from the repository root:
 devbox run -- sh -c 'uvx --python 3.11 --from playwright playwright install chromium >/dev/null && env PYTHONPATH=src uvx --python 3.11 --with pytest-xdist --with playwright pytest -q -p no:cacheprovider --import-mode=importlib tests/integration/spec/browser'
 ```
 
+## Changes in 0.10.1
+
+A landing that removes its worktree no longer ends with a false exit 1, and it refuses a commit with
+an attribution trailer.
+
+| Change | Keys and commands | Details |
+|---|---|---|
+| The folder of a landing | `LAND_FOLDER_WAIT` (600 seconds). With `removeWorktree = true`, a landing that starts from inside its worktree deletes the branch at once and the folder 10 minutes later. The shell keeps its folder, so it does not fail with `getcwd` and exit 1. A folder with a new commit, a branch or a change by then stays. The line `land: exit 0` is gone. | [docs/hooks.md](docs/hooks.md) |
+| Attribution trailers | No key. While the `commit-msg-strip` hook is on, a landing stops at exit 5 when a commit of the branch carries an attribution trailer, and names the commit. A project that disables the hook skips the check. | [docs/hooks.md](docs/hooks.md) |
+
+always-loaded rules: +103 bytes against v0.10.0
+
 ## Changes in 0.10.0
 
 The guards refuse only a real risk. A read passes, and a command that would lose work is refused.
